@@ -40,8 +40,9 @@ Otherwise run at the repository's root.
      other (the server renders the pages, and the pages call the server).
      The architect changes it as the app grows; `just static` holds the code
      to it.
-   - What a deploy runs: `/health`, `bin/server` and `bin/migrate`, and the
-     `Dockerfile`.
+   - What CodeMySpec's hosting runs: `/health`, `bin/server` and
+     `bin/migrate`, the `Dockerfile`, Kamal's config for dev, uat and prod,
+     and the four workflow callers.
 
 3. Check it, then commit everything, `assets/tailwind.css` included:
 
@@ -53,7 +54,7 @@ Otherwise run at the repository's root.
    `just server` runs it at http://localhost:8080.
 
 A deploy needs nothing more: the app takes its database from `DATABASE_URL`
-and its port from `PORT`.
+and its port from `PORT`, which CodeMySpec's hosting gives every environment.
 
 The first build of a new checkout takes a few minutes and several gigabytes
 under `target/`. A work copy starts from the main checkout's build

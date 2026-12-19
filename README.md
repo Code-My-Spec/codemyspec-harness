@@ -52,10 +52,14 @@ The engine and the agent runner are fetched from their public git repositories a
 
 Agents are run with `--unrestricted`: they may run any command in the work's copy. Run a plant only on a machine and a repository where that is acceptable.
 
+## Run it yourself, free
+
+Every part here is open source: this harness, the [factory](https://github.com/Code-My-Spec/factory) engine, the [linehand](https://github.com/Code-My-Spec/linehand) agent runner and the [hosted-workflows](https://github.com/Code-My-Spec/hosted-workflows). You can put them together on your own servers and your own GitHub account and pay CodeMySpec nothing. [Run it on your own servers](https://codemyspec.com/documentation/run-it-on-your-own-servers) says how. CodeMySpec sells the hosted layer on top: the servers, the deploys, the backups and the support.
+
 ## What is not included
 
 - The CodeMySpec server: the order book, the interview questions, the issue tracker, evidence storage and sign-in.
-- The hosting plugin (deploys, backups and secrets on CodeMySpec's servers). The Dioxus scaffold keeps its `Dockerfile`, `bin/server` and `bin/migrate`, but has no deploy config or workflows.
+- The hosting plugin (CodeMySpec's own tools for deploys, backups and secrets). The Dioxus scaffold does carry its Kamal config and the four workflow callers, which call the open [hosted-workflows](https://github.com/Code-My-Spec/hosted-workflows).
 - Git history. This repository starts fresh.
 
 The connector plugins for Claude, Codex and Antigravity are in [Code-My-Spec/plugins](https://github.com/Code-My-Spec/plugins).
