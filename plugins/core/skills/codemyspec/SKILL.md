@@ -31,8 +31,7 @@ running, waiting on a person, done, or stopped with the reason.
 - **Issue**: `fix` (coder), `certify`, `review`, `promote`. No QA, because the coder's own test shows the fix.
 - **Provision**: `go` (prod only, the owner), `provision`, then for a failing step `fix`, `certify`, `review`, `promote`.
 
-A failed step goes back with its note. After a work lands (push, ci, uat,
-prod), see the devops skill. Prod runs only on the owner's go: it needs the
+A failed step goes back with its note. Prod runs only on the owner's go: it needs the
 owner's word, and no agent is ever told it.
 
 ## Glossary
@@ -75,13 +74,12 @@ In the project's main copy:
 - Ask, never guess, because a guess becomes a test: the chat `say`s the question to the manager and reads answers with `inbox`; the manager `look`s at a work for its step, its note and why it stopped.
 - A stopped work needs a person, and goes in again only when one says so.
 - A failure of the loop itself, such as a record refused because the main copy has uncommitted changes, goes to the person in plain words and never in as an issue, because no coder in the project can fix it.
-- `drills.md`, beside this file: before releasing the loop, a brief or a skill, and once a week, for how to drill the loop end to end on a real app.
 
 ## Plugins
 
-A project runs with an ordered list of plugins, chosen by its type: `core` (this one, the loop's own rules), `hosting`, one for its language and one for each framework. A Phoenix project is `core`, `hosting`, `elixir`, `phoenix-web`, `phoenix-contexts`; an Ash project has `ash` in place of the last. To support another language or framework, write a plugin for it and add a project type that lists it.
+A project runs with an ordered list of plugins, chosen by its type: `core` (this one, the loop's own rules), one for its language and one for each framework. A Phoenix project is `core`, `elixir`, `phoenix-web`, `phoenix-contexts`; an Ash project has `ash` in place of the last. To support another language or framework, write a plugin for it and add a project type that lists it.
 
-A plugin is one Claude Code plugin folder: `.claude-plugin/plugin.json` (name, description, version) and `skills/<role>/SKILL.md`, where the role is `manager`, `coder`, `qa`, `reviewer` or `chat`; the loop gives each agent its role's folder from every plugin that has one. At its root, optionally: a plain file `guards` lists the paths a reviewer is shown changes to, one per line, with `*` starting a suffix (`*_spex.ex`); a plain file `tests` lists the folders the project's tests are in (`test` with none); `.mcp.json` names MCP servers; `workflows/*.json` adds kinds of work. Where two plugins name the same workflow or MCP server, the later wins. Every recipe and agent shell gets `CODEMYSPEC_PLUGINS` (every plugin folder, joined by `:`) and `CODEMYSPEC_PLUGIN_<NAME>` for each (`CODEMYSPEC_PLUGIN_PHOENIX_WEB`).
+A plugin is one Claude Code plugin folder: `.claude-plugin/plugin.json` (name, description, version) and `skills/<role>/SKILL.md`, where the role is `manager`, `coder`, `qa`, `reviewer` or `chat`; the loop gives each agent its role's folder from every plugin that has one. At its root, optionally: a plain file `guards` lists the paths a reviewer is shown changes to, one per line, with `*` starting a suffix (`*.lock`); a plain file `tests` lists the folders the project's tests are in (`test` with none); `.mcp.json` names MCP servers; `workflows/*.json` adds kinds of work. Where two plugins name the same workflow or MCP server, the later wins. Every recipe and agent shell gets `CODEMYSPEC_PLUGINS` (every plugin folder, joined by `:`) and `CODEMYSPEC_PLUGIN_<NAME>` for each (`CODEMYSPEC_PLUGIN_PHOENIX_WEB`).
 
 The project's `justfile` holds the recipes the loop calls: `copy-setup` and `copy-teardown`, and `run`, `certify`, `ci`, `demo` and `provision`, each given a directory and writing its SARIF files there.
 

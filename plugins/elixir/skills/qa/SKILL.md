@@ -28,17 +28,4 @@ end
 - `cassettes.md`: when a test goes through code that calls an outside service, for recording the real answer and replaying it.
 - `flakes.md`: when a test passes and fails on the same code.
 
-## Legacy: SexySpex
-
-An older project may still have `test/spex/**/*_spex.exs` files, run by
-`mix spex`. Each is one criterion written in a macro DSL: `spex "..."` holds
-`scenario "..."` blocks, and each scenario holds `given_`, `when_` and `then_`
-blocks that pass a context map along. They `use <App>Spex.Case` and take their
-setup from shared givens in `test/support/`.
-
-- Never write a new one. A page criterion is a spec.
-- Read one to learn what a criterion was checking, not how to check it: many reach the database or a fixture where a spec must use the screen.
-- When your criterion already has one, write the spec and delete that spex file in the same commit, so the criterion has one test.
-- Leave the rest alone. They still run, and another work will replace them.
-
 Where the project's files and this one disagree, the project's files win.

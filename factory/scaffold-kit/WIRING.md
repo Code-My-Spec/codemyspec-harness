@@ -2,7 +2,7 @@
 
 **For evals on other stacks only.** An app the line builds keeps the test library it came with (PhoenixTest, for a Phoenix app): the line's rules for a tester are in its briefs and name no library, it reads a stage's result from a CTRF or a SARIF report, and its `kit` step brings Spec Kit's steps (`spec-kit/`, `cms-step --kit`) and nothing else. What follows is the Playwright wiring the eval scaffold uses.
 
-These files are the ones a scaffold ran with, with the hosted check off. `wiring/package-lock.json` goes to the app root beside `package.json`. `mix spex` stays in the recipes.
+These files are the ones a scaffold ran with, with the hosted check off. `wiring/package-lock.json` goes to the app root beside `package.json`.
 
 ## What this folder holds
 

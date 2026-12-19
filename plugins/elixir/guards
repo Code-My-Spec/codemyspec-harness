@@ -5,4 +5,3 @@ mix.exs
 .credo.exs
 .code_my_spec/credo_checks
 test/support
-*_spex.ex

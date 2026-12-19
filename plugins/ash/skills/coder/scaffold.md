@@ -3,14 +3,8 @@
 For a project with an empty repository. Run at the repository's root, in this
 order, compiling and committing after each.
 
-A new CodeMySpec project's repository is usually not empty: the preview
-server generates an Ash project's app with `mix cms_ash.new` (cms.new's app
-made an Ash one: Ash, AshPostgres, AshPhoenix and `simple_sat` pinned,
-`ash_cms_utils` as a git dependency, the repo an `AshPostgres.Repo`, an
-example `Notes` domain with its migration and snapshots, client_utils'
-hosting files, Credo and Boundary). Then skip steps 1, 4, 5 and 7, check the
-rest against what is there, and do what is missing. Change or remove the
-example `Notes` domain when the first story needs a domain of its own.
+When the repository already has an app, check each step against what is
+there and do what is missing.
 
 1. The app, with Phoenix and Ash. The two archives first, once per machine:
 
@@ -41,7 +35,7 @@ example `Notes` domain when the first story needs a domain of its own.
 
    Check that `lib/<app>/release.ex`, `Dockerfile` and `config/deploy.yml` were written. The installer needs `igniter`, which `mix igniter.new` put in `mix.exs` as `only: [:dev, :test]`: leave it so. If the task says the app has no igniter, run `mix deps.compile client_utils --force` and run it again.
 5. Credo, which certify runs: `mix igniter.install credo --only dev,test --yes`.
-6. The other dependencies the shared recipes and the test support need, in `mix.exs`: `phoenix_test`, `sexy_spex`, `boundary`, and `{:yaml_elixir, "~> 2.11"}` with no `only:` (Ash's reactor needs it in every env). Take the versions and the `compilers:` and `spex:` settings from a project that already runs on the loop. Put `:structure` in `compilers` before `:elixir` (`[:diagnostics, :structure, :boundary, ...]`): it records which module uses which as the app compiles, and certify checks that against `.code_my_spec/architecture/structure.json` once the project has one.
+6. The other dependencies the shared recipes and the test support need, in `mix.exs`: `phoenix_test`, `boundary`, and `{:yaml_elixir, "~> 2.11"}` with no `only:` (Ash's reactor needs it in every env). Take the versions and the `compilers:` setting from a project that already runs on the loop. Put `:structure` in `compilers` before `:elixir` (`[:diagnostics, :structure, :boundary, ...]`): it records which module uses which as the app compiles, and certify checks that against `.code_my_spec/architecture/structure.json` once the project has one.
 7. `.credo.exs`, from `scaffold/credo.exs` beside this file: the credo installer writes none. Then make `mix credo --strict` pass on the generated code: it fails on the installers' TODO comments, modules with no `@moduledoc`, and unaliased nested modules.
 8. Boundaries. An Ash app's core names its web layer (AshAuthentication's senders use verified routes), so:
 
@@ -61,7 +55,7 @@ example `Notes` domain when the first story needs a domain of its own.
 
     It needs `define :get_user_by_email` on the accounts domain and `dev_routes: true` in `config/test.exs`. The design pass's screenshots sign in through it (`skills/design/sign_in_path.exs` in this plugin).
 
-12. A deploy. AshAuthentication reads `TOKEN_SIGNING_SECRET` at boot in prod (`config/runtime.exs`), so every environment needs one before its first deploy: a secret of that name on the environment (CodeMySpec's Servers page), listed under `env.secret` in `config/deploy.<env>.yml` beside `SOPS_AGE_KEY`, and in `.kamal/secrets.<env>` as `TOKEN_SIGNING_SECRET=$TOKEN_SIGNING_SECRET`. Without it the container starts and the app stops with `Missing environment variable TOKEN_SIGNING_SECRET`. The app migrates at boot (`rel/overlays/bin/migrate`).
+12. A deploy. AshAuthentication reads `TOKEN_SIGNING_SECRET` at boot in prod (`config/runtime.exs`), so every environment needs one before its first deploy: a secret of that name on the environment, listed under `env.secret` in `config/deploy.<env>.yml` beside `SOPS_AGE_KEY`, and in `.kamal/secrets.<env>` as `TOKEN_SIGNING_SECRET=$TOKEN_SIGNING_SECRET`. Without it the container starts and the app stops with `Missing environment variable TOKEN_SIGNING_SECRET`. The app migrates at boot (`rel/overlays/bin/migrate`).
 
 Then `just certify "$(mktemp -d)"` and `just ci` must both pass before the
 first story is handed in.

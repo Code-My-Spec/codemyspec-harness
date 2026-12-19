@@ -23,15 +23,13 @@ copy-setup:
     MIX_ENV=test mix ash.setup
 
 # The loop runs this after QA writes a test, and reads the SARIF files left in
-# dir: every suite, as client_utils' loop.just `run` does. The spex load the
-# built front end. The journeys are tagged `journey` and excluded from a plain
+# dir: every suite, as client_utils' loop.just `run` does. The
+# journeys are tagged `journey` and excluded from a plain
 # `mix test`, so they run here with `--include journey`, in file order: without
 # it a failing stage is skipped and a journey work reads as a pass.
 run dir:
     env MIX_ENV=test mix client_utils.sarif "{{dir}}/exunit.sarif" -- mix test
     if ls test/journeys/*_test.exs >/dev/null 2>&1; then env MIX_ENV=test mix client_utils.sarif "{{dir}}/journeys.sarif" -- mix test --seed 0 --include journey test/journeys; fi
-    if grep -qs '"assets.build"' mix.exs; then env MIX_ENV=test mix assets.build; fi
-    env MIX_ENV=test mix client_utils.sarif "{{dir}}/spex.sarif" -- mix spex
 
 # The loop runs this in a work copy before removing it. Nothing to take down:
 # every copy shares one test database (config/test.exs), so do not drop it.

@@ -4,7 +4,6 @@ run dir:
     mix deps.get
     npm ci --no-audit --no-fund
     env MIX_ENV=test mix client_utils.sarif "{{dir}}/exunit.sarif" -- mix test
-    env MIX_ENV=test mix client_utils.sarif "{{dir}}/spex.sarif" -- mix spex
     bin/journeys --out "{{dir}}"
 
 certify dir:
@@ -13,7 +12,6 @@ certify dir:
     env MIX_ENV=test mix client_utils.sarif "{{dir}}/format.sarif" -- mix format --check-formatted
     env MIX_ENV=test mix client_utils.sarif "{{dir}}/compiler.sarif" -- mix compile --warnings-as-errors
     env MIX_ENV=test mix client_utils.sarif "{{dir}}/exunit.sarif" -- mix test
-    env MIX_ENV=test mix client_utils.sarif "{{dir}}/spex.sarif" -- mix spex
     bin/journeys --out "{{dir}}"
 
 # The demo is the same walk with Playwright's video on: one recording a stage, under {{dir}}/playwright.
@@ -28,7 +26,6 @@ ci:
     mix format --check-formatted
     env MIX_ENV=test mix compile --warnings-as-errors
     env MIX_ENV=test mix test
-    env MIX_ENV=test mix spex
     bin/journeys
 
 copy-setup:

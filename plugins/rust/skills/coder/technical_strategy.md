@@ -8,7 +8,7 @@ is already decided there.
 ## Common categories
 
 - **Testing.** Integration framework, browser approach, test-data strategy.
-- **Deployment.** Hosting target, release process (see the devops skill).
+- **Deployment.** Hosting target, release process.
 - **Infrastructure.** Caching, background jobs, file storage, search.
 - **Integrations.** Third-party APIs, payment processing, auth providers.
 
