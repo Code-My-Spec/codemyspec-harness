@@ -1,0 +1,24 @@
+{
+  "product_manager": [
+    "ask_questions",
+    "list_questions",
+    "wait_for_questions",
+    "list_queue",
+    "run_script",
+    "tool_docs"
+  ],
+  "manager": [
+    "list_queue",
+    "run_script",
+    "tool_docs"
+  ],
+  "support": [
+    "run_script",
+    "tool_docs"
+  ],
+  "designer": [
+    "ask_questions",
+    "run_script",
+    "tool_docs"
+  ]
+}

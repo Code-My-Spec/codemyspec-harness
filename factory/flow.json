@@ -1,0 +1,104 @@
+{
+  "workflows": [
+    {
+      "name": "interview",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "kit",
+          "actor": "kit"
+        },
+        {
+          "name": "specify",
+          "actor": "product_manager"
+        },
+        {
+          "name": "interview",
+          "actor": "seat"
+        },
+        {
+          "name": "plan",
+          "actor": "product_manager"
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "plan"
+          }
+        },
+        {
+          "name": "tests",
+          "actor": "tester",
+          "on": {
+            "again": "tests"
+          }
+        },
+        {
+          "name": "tasks",
+          "actor": "product_manager"
+        },
+        {
+          "name": "dispute",
+          "actor": "tester",
+          "on": {
+            "again": "dispute"
+          }
+        },
+        {
+          "name": "implement",
+          "actor": "builder",
+          "on": {
+            "disputed": "dispute"
+          }
+        },
+        {
+          "name": "run",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement",
+            "more": "tests"
+          }
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "demo",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "approve",
+          "actor": "owner",
+          "on": {
+            "rejected": "implement"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "implement"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "copy"
+          }
+        }
+      ]
+    }
+  ]
+}

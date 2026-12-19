@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs the browser tests against this checkout's own app: its own port, its own database, emptied before each test.
+#   bin/journeys [--out <dir>] [--video] [anything `playwright test` takes]
+# Leaves <dir>/journeys.ctrf.json, and with --video one recording a stage under <dir>/playwright.
+set -eu
+cd "$(dirname "$0")/.."
+
+export JOURNEYS_OUT="test-results"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) JOURNEYS_OUT="$2"; shift 2 ;;
+    --video) export JOURNEYS_VIDEO=1; shift ;;
+    *) break ;;
+  esac
+done
+
+# One port and one database a checkout, named for its folder, so two copies can run at once.
+copy="$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '_')"
+export MIX_ENV=test JOURNEYS=1
+# JOURNEYS_PORT, not PORT, overrides it: a copy's own dev app is served on PORT, and a shell that inherited it must not
+# start the tests' app on top of it. PHX_HOST (a preview tunnel's host) would point the app's url away from the browser.
+export PORT="${JOURNEYS_PORT:-$((4100 + $(printf %s "$copy" | cksum | cut -d' ' -f1) % 800))}"
+unset PHX_HOST
+# psql takes no password from the app's config, and a server that asks for one (the hosted check's) would stop every test here.
+export PGPASSWORD="${PGPASSWORD:-postgres}"
+export JOURNEYS_DATABASE="${JOURNEYS_DATABASE:-journeys_$copy}"
+
+mix assets.build
+mix ecto.create --quiet
+mix ecto.migrate --quiet
+
+# Each test starts on an empty app (test/support/journey.ts runs this), and a report left by an earlier run is not this one's.
+export RESET_CMD="psql -q -h ${PGHOST:-localhost} -U ${PGUSER:-postgres} -d $JOURNEYS_DATABASE -f test/support/empty.sql"
+rm -f "$JOURNEYS_OUT/journeys.ctrf.json"
+
+# An app with no journeys yet is not a failed run; a filter that matches no test still is.
+if ! ls test/journeys/*.spec.ts > /dev/null 2>&1; then set -- "$@" --pass-with-no-tests; fi
+
+exec npx playwright test "$@"

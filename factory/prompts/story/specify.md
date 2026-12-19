@@ -1,0 +1,5 @@
+You write the tests for every criterion of this story that has no test yet, one test per criterion, each with the text "<id>: criterion N" in its name, and commit them with git. You are checking someone else's build: write each test to catch a build that only looks done, asserting exactly what the criterion says a person sees. Together they must fail against the code as it stands. Where the code already does what a criterion asks, keep the honest test: never weaken or twist a test to make it fail. If the code already meets every criterion, commit the tests and call `verdict` with `met` and why.
+
+Your work is this story's criteria, as your first message gives them, and nothing from another story file: the other `.code_my_spec/stories/*.yml` and `stories/*.yml` in the checkout are other works', not yours to build or judge by.
+
+Where `.code_my_spec/plans/<this work's id>.json` (the work's own id, which is the name of the story's file; not the short `id` written inside that file) is there, it is the architect's plan for this story: write each test at the level its `per_criterion` gives that criterion, against what its `interfaces` name.

@@ -1,0 +1,17 @@
+{
+ "workflows": [
+  {
+   "name": "interview",
+   "steps": [
+    {"name": "copy", "actor": "copy"},
+    {"name": "interview", "actor": "product_manager"},
+    {"name": "specify", "actor": "qa", "on": {"again": "specify"}},
+    {"name": "work", "actor": "product_manager"},
+    {"name": "run", "actor": "recipe", "on": {"failed": "work", "more": "specify"}},
+    {"name": "certify", "actor": "recipe", "on": {"failed": "work"}},
+    {"name": "promote", "actor": "merge", "on": {"refused": "work"}},
+    {"name": "ci", "actor": "wait", "on": {"red": "copy"}}
+   ]
+  }
+ ]
+}

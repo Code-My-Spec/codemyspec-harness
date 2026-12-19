@@ -1,0 +1,78 @@
+#!/bin/bash
+# Builds codemyspec-darwin-arm64.tar.gz for the Homebrew package into package/out. Publishes nothing.
+# usage: package/build <version>; FACTORY and LINEHAND name the two other checkouts.
+# TARGET=x86_64-unknown-linux-musl (or aarch64-) builds codemyspec-linux-<arch>.tar.gz instead, with
+# cargo-zigbuild; its programs are static, and are not run here.
+set -euo pipefail
+version=${1:?usage: package/build <version>}
+line=$(cd "$(dirname "$0")/.." && pwd)
+github=$(cd "$line/../.." && pwd)
+factory=${FACTORY:-$github/factory}
+linehand=${LINEHAND:-$github/linehand}
+out="$line/package/out"
+target=${TARGET:-}
+case "$target" in
+  "") name=darwin-arm64; built="$out/target/release" ;;
+  *-linux-musl) name=linux-${target%%-*}; out="$out/$name"; built="$line/package/out/target/$target/release" ;;
+  *) echo "TARGET is a linux-musl target or unset" >&2; exit 1 ;;
+esac
+app="$out/codemyspec"
+rm -rf "$app"
+mkdir -p "$app/bin" "$app/kit"
+
+# This machine's paths are kept out of the programs. The separator is 0x1f because the paths hold spaces.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+sep=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home${sep}--remap-path-prefix=$github=/src${sep}--remap-path-prefix=$cargo_home=/cargo${sep}--remap-path-prefix=$(rustc --print sysroot)=/rust"
+export CARGO_TARGET_DIR="$line/package/out/target"
+if [ -z "$target" ]; then
+  for at in "$factory" "$linehand" "$line"; do (cd "$at" && cargo build --release --locked --workspace); done
+else
+  export CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS${sep}-Cstrip=symbols"
+  for at in "$factory" "$linehand" "$line"; do (cd "$at" && cargo zigbuild --release --locked --workspace --target "$target"); done
+fi
+cp "$built/"{harness,linehand,cms-step} "$app/bin/"
+cp "$line/package/workflow" "$app/bin/"
+if [ -z "$target" ]; then
+  strip -x "$app/bin/"{harness,linehand,cms-step}
+  codesign --force --sign - "$app/bin/"{harness,linehand,cms-step}
+fi
+
+# Links are followed: the package holds real files.
+cp -RL "$line/prompts-flow" "$app/prompts"
+cp -RL "$line/scaffold-kit/codemyspec" "$line/scaffold-kit/ash" "$line/scaffold-kit/rust" "$app/kit/"
+cp -RL "$line/../plugins/core" "$app/plugin"
+jq --slurpfile flow "$line/flow.json" \
+  '($flow[0].workflows | map({(.name): .}) | add) as $over | .workflows |= map($over[.name] // .)' "$line/line.json" > "$app/line.json"
+echo "$version" > "$app/VERSION"
+
+# The download is public: refuse a personal path, an email address or anything shaped like a key.
+found=$(cd "$app" && find . -type f -print0 | while IFS= read -r -d '' file; do
+  strings -a "$file" | grep -nE -e '/(Users|Volumes)/[A-Za-z]' -e '(sk-ant-|ghp_|ghs_|github_pat_|AKIA)[A-Za-z0-9_-]{12,}' -e 'PRIVATE KEY-----' \
+    -e '[A-Za-z0-9._%+-]+@(gmail|icloud|me|outlook|hotmail|yahoo|codemyspec)\.com' | sed "s|^|$file: |" || true
+done)
+[ -z "$found" ] || { echo "not packaged; these may not be public:" >&2; echo "$found" | cut -c1-200 >&2; exit 1; }
+
+if [ -n "$target" ]; then
+  COPYFILE_DISABLE=1 tar -C "$out" -czf "$out/codemyspec-$name.tar.gz" codemyspec
+  shasum -a 256 "$out/codemyspec-$name.tar.gz"
+  exit 0
+fi
+
+# The package as it will be used: a project is added, its plant comes up with its settings, and stopping leaves nothing.
+try=$(mktemp -d)
+export WORKFLOW_HOME="$try/home"
+git init -q -b trunk "$try/my app"
+"$app/bin/workflow" init --repo "$try/my app" --server http://127.0.0.1:9 --project 1-a >/dev/null
+"$app/bin/workflow" start >"$try/log" 2>&1 &
+service=$!
+plant="$WORKFLOW_HOME/projects/my-app/plant"
+for _ in $(seq 30); do grep -q 'is served on port' "$try/log" && break; sleep 1; done
+up=$(curl -s "http://127.0.0.1:$(cat "$plant/factory.db.port")/config" | jq -r '.hooks.perform | index("trunk") != null' || true)
+kill $service; wait $service 2>/dev/null || true; sleep 3
+left=$(pgrep -f "$plant" || true)
+[ "$up" = true ] && [ -z "$left" ] || { echo "not packaged; up: $up, left running: $left" >&2; cat "$try/log" >&2; exit 1; }
+rm -rf "$try"
+
+COPYFILE_DISABLE=1 tar -C "$out" -czf "$out/codemyspec-darwin-arm64.tar.gz" codemyspec
+shasum -a 256 "$out/codemyspec-darwin-arm64.tar.gz"

@@ -1,0 +1,42 @@
+# `run` is every suite; `certify` is everything that must hold before work lands. Both leave the browser tests'
+# CTRF report in the folder they are given: the line reads each stage's result from it.
+run dir:
+    mix deps.get
+    npm ci --no-audit --no-fund
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/exunit.sarif" -- mix test
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/spex.sarif" -- mix spex
+    bin/journeys --out "{{dir}}"
+
+certify dir:
+    mix deps.get
+    npm ci --no-audit --no-fund
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/format.sarif" -- mix format --check-formatted
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/compiler.sarif" -- mix compile --warnings-as-errors
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/exunit.sarif" -- mix test
+    env MIX_ENV=test mix client_utils.sarif "{{dir}}/spex.sarif" -- mix spex
+    bin/journeys --out "{{dir}}"
+
+# The demo is the same walk with Playwright's video on: one recording a stage, under {{dir}}/playwright.
+demo dir:
+    mix deps.get
+    npm ci --no-audit --no-fund
+    bin/journeys --out "{{dir}}" --video
+
+ci:
+    mix deps.get
+    npm ci --no-audit --no-fund && npx playwright install chromium
+    mix format --check-formatted
+    env MIX_ENV=test mix compile --warnings-as-errors
+    env MIX_ENV=test mix test
+    env MIX_ENV=test mix spex
+    bin/journeys
+
+copy-setup:
+    mix deps.get
+    npm ci --no-audit --no-fund
+    env MIX_ENV=test mix ecto.create --quiet
+
+# A copy being removed drops both its databases.
+copy-teardown:
+    env MIX_ENV=test mix ecto.drop --quiet || true
+    env MIX_ENV=test JOURNEYS=1 JOURNEYS_DATABASE="journeys_$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '_')" PORT=0 mix ecto.drop --quiet || true

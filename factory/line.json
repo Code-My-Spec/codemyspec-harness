@@ -1,0 +1,665 @@
+{
+  "lines": [
+    {
+      "name": "intake",
+      "stations": [
+        {
+          "name": "triage",
+          "worker": "product_manager",
+          "buffer": "all"
+        }
+      ]
+    },
+    {
+      "name": "design",
+      "stations": [
+        {
+          "name": "specify",
+          "worker": "product_manager"
+        },
+        {
+          "name": "plan",
+          "worker": "architect"
+        },
+        {
+          "name": "design",
+          "worker": "designer"
+        }
+      ]
+    },
+    {
+      "name": "build",
+      "stations": [
+        {
+          "name": "build",
+          "worker": "coder"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "stations": [
+        {
+          "name": "landed"
+        }
+      ]
+    }
+  ],
+  "workers": [
+    {
+      "name": "product_manager"
+    },
+    {
+      "name": "architect"
+    },
+    {
+      "name": "designer"
+    },
+    {
+      "name": "coder"
+    },
+    {
+      "name": "manager"
+    },
+    {
+      "name": "support"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "story",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "specify",
+          "actor": "qa",
+          "on": {
+            "again": "specify"
+          }
+        },
+        {
+          "name": "work",
+          "actor": "coder"
+        },
+        {
+          "name": "run",
+          "actor": "recipe",
+          "on": {
+            "failed": "work",
+            "more": "specify"
+          }
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "work"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "copy"
+          }
+        }
+      ]
+    },
+    {
+      "name": "journey",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "specify",
+          "actor": "qa",
+          "on": {
+            "again": "specify"
+          }
+        },
+        {
+          "name": "work",
+          "actor": "coder"
+        },
+        {
+          "name": "run",
+          "actor": "recipe",
+          "on": {
+            "failed": "work",
+            "more": "specify"
+          }
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "demo",
+          "actor": "recipe",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "approve",
+          "actor": "owner",
+          "on": {
+            "rejected": "work"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "work"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "copy"
+          }
+        }
+      ]
+    },
+    {
+      "name": "issue",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "fix",
+          "actor": "coder"
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "fix"
+          }
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "fix"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "fix"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "fix"
+          }
+        }
+      ]
+    },
+    {
+      "name": "task",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "work",
+          "actor": "coder"
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "work"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "work"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "copy"
+          }
+        }
+      ]
+    },
+    {
+      "name": "plan",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "plan",
+          "actor": "architect"
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "plan"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "plan"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "plan"
+          }
+        }
+      ]
+    },
+    {
+      "name": "survey",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "survey",
+          "actor": "architect"
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "survey"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "survey"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "survey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "page-design",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "interview",
+          "actor": "designer"
+        },
+        {
+          "name": "design",
+          "actor": "designer"
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "design"
+          }
+        },
+        {
+          "name": "approve",
+          "actor": "owner",
+          "on": {
+            "rejected": "design"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "design"
+          }
+        },
+        {
+          "name": "ci",
+          "actor": "wait",
+          "on": {
+            "red": "design"
+          }
+        }
+      ]
+    },
+    {
+      "name": "triage",
+      "steps": [
+        {
+          "name": "triage",
+          "actor": "product_manager"
+        }
+      ]
+    },
+    {
+      "name": "groom",
+      "steps": [
+        {
+          "name": "groom",
+          "actor": "product_manager"
+        }
+      ]
+    },
+    {
+      "name": "resolve",
+      "steps": [
+        {
+          "name": "resolve",
+          "actor": "manager"
+        }
+      ]
+    },
+    {
+      "name": "specify",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "interview",
+          "actor": "product_manager"
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "interview"
+          }
+        }
+      ]
+    },
+    {
+      "name": "personas",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "interview",
+          "actor": "product_manager"
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "interview"
+          }
+        }
+      ]
+    },
+    {
+      "name": "design-system",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "interview",
+          "actor": "designer"
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "interview"
+          }
+        }
+      ]
+    },
+    {
+      "name": "interview",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "interview",
+          "actor": "product_manager"
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "interview"
+          }
+        }
+      ]
+    }
+  ],
+  "routings": [
+    {
+      "kind": "story",
+      "version": 1,
+      "operations": [
+        {
+          "at": "specify",
+          "run": "specify"
+        },
+        {
+          "at": "plan",
+          "run": "plan"
+        },
+        {
+          "at": "build",
+          "run": "story"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "journey",
+      "version": 1,
+      "operations": [
+        {
+          "at": "specify",
+          "run": "specify"
+        },
+        {
+          "at": "build",
+          "run": "journey",
+          "demands": [
+            {
+              "parts": "landed"
+            }
+          ]
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "issue",
+      "version": 1,
+      "operations": [
+        {
+          "at": "triage",
+          "run": "triage",
+          "on": {
+            "dismissed": "landed"
+          }
+        },
+        {
+          "at": "build",
+          "run": "issue"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "version": 1,
+      "operations": [
+        {
+          "at": "build",
+          "run": "task"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "survey",
+      "version": 1,
+      "operations": [
+        {
+          "at": "plan",
+          "run": "survey"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "page-design",
+      "version": 1,
+      "operations": [
+        {
+          "at": "design",
+          "run": "page-design"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "personas",
+      "version": 1,
+      "operations": [
+        {
+          "at": "specify",
+          "run": "personas"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "design",
+      "version": 1,
+      "operations": [
+        {
+          "at": "design",
+          "run": "design-system"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "interview",
+      "version": 1,
+      "operations": [
+        {
+          "at": "specify",
+          "run": "interview"
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "triage",
+      "version": 1,
+      "operations": [
+        {
+          "at": "triage",
+          "run": "triage"
+        }
+      ]
+    },
+    {
+      "kind": "groom",
+      "version": 1,
+      "operations": [
+        {
+          "at": "triage",
+          "run": "groom"
+        }
+      ]
+    }
+  ],
+  "hold": {
+    "worker": "manager",
+    "run": "resolve"
+  }
+}

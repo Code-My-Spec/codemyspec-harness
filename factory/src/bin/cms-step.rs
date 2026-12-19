@@ -1,0 +1,817 @@
+//! One step of CodeMySpec's line, as the harness's `perform` command.
+//!
+//!   cms-step --repo <main copy> [--project .] [--prompts <dir>] [--remote origin] [--branch dev]
+//!            [--ci none] [--tests test] [--guards test/support,*_helper.exs] [--project-id <id>] [--mcp /mcp/harness]
+//!            [--journeys test/journeys[,more]] [--rounds 3] [--disputes 2] [--unsound 'TypeError|...']
+//!
+//! Reads `{"step": {"name", "actor"}, "traveler": {"kind", "key", "evidence"}}`
+//! on standard input and prints `{"verdict", "note", "evidence"}`. The step's
+//! actor says what kind of step it is:
+//!
+//! - `copy`: makes or finds the work's copy, on the branch `<workflow>/<key>`; leaves `copy` pointing at it.
+//! - `recipe`: `just <step name> <folder>` in the copy (certify merges main first).
+//! - `merge`: lands the copy on the main copy, leaves `landed` pointing at the
+//!   merge commit, and takes the copy away.
+//! - `wait`, `owner`: someone outside decides; nothing is said, so the step is
+//!   not yet done. `--ci none` says a project with no CI is green.
+//! - `qa`: an agent sent after one test, for the next part of the story or journey that has none; the tests
+//!   are then run, and a test that passes already is sent back to it.
+//! - `tester`, `builder`: the one who writes the tests and the one who builds to them. The tester writes every test
+//!   under `--journeys` and nothing outside it, and the run's report must show each failing the right way before
+//!   anyone builds. The builder changes nothing under `--journeys`, is told which stages fail in a line each, and
+//!   has `--rounds` fix rounds; past them the work is the manager's. It may end `disputed`, naming a test that is
+//!   wrong: at a step named `dispute` the tester corrects the test or refuses, `--disputes` times a visit.
+//! - anything else is an agent: `linehand step`, run in the copy. Run by a signed-in plant (FACTORY_SERVER and
+//!   FACTORY_TOKEN in the environment), it is given the server's MCP tools for `--project-id`.
+
+use cms_line::copy::{self, Outcome, Push};
+use cms_line::parts;
+use cms_line::report;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn main() {
+    let said = step().unwrap_or_else(|why| json!({ "verdict": "error", "note": why }));
+    println!("{said}");
+}
+
+fn step() -> Result<Value, String> {
+    let args: Vec<String> = std::env::args().collect();
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let repo = flag("--repo").ok_or("--repo <main copy> is missing")?;
+    let repo = Path::new(&repo);
+    let project = flag("--project").unwrap_or_else(|| ".".into());
+    let push = Push { remote: flag("--remote").unwrap_or_else(|| "origin".into()), branch: flag("--branch").unwrap_or_else(|| "dev".into()) };
+
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+    let work: Value = serde_json::from_str(&input).map_err(|e| format!("the work on standard input is not JSON: {e}"))?;
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    if work["step"].is_null() && work["message"].is_object() {
+        return message_for(repo, &project, &flag, &work);
+    }
+    let (name, actor) = (text(&work["step"]["name"]), text(&work["step"]["actor"]));
+    // The steps that reach the remote carry the server's credential for a repo it hosts.
+    if let (true, Ok(server), Ok(token), Some(id)) = (["copy", "merge"].contains(&actor.as_str()), std::env::var("FACTORY_SERVER"), std::env::var("FACTORY_TOKEN"), flag("--project-id")) {
+        copy::sign_git(&server, &token, &id);
+    }
+    let (kind, key) = (text(&work["traveler"]["kind"]), text(&work["traveler"]["key"]));
+    // One browser session a work, shared by its agents and its recipes: two works never drive one browser.
+    std::env::set_var("AGENT_BROWSER_SESSION", &key);
+    // The workflow the step is of: what the traveler's routing runs at the station it is at, or the hold's.
+    // One traveler may be worked under several (a story is specified, planned, then built), each landing on its own.
+    let line = cms_line::line();
+    let station = text(&work["traveler"]["station"]);
+    let workflow = workflow_of(&line, &work["traveler"]);
+    if name.is_empty() || key.is_empty() {
+        return Err("the work names no step or no traveler".into());
+    }
+    let evidence = work["traveler"]["evidence"].as_array().cloned().unwrap_or_default();
+    // The latest of a name: what a step left is found again by it.
+    let latest = |name: &str| evidence.iter().rev().find(|e| e["name"] == name);
+    // The step is named `copy` too, and its own record points nowhere: the one that points is wanted.
+    let made = evidence.iter().rev().find(|e| e["name"] == "copy" && !text(&e["pointer"]).is_empty()).map(|e| text(&e["pointer"]));
+    let here = || made.clone().ok_or(format!("the step {name} needs the work's copy, and no step has made one"));
+
+    // Where the project's tests are, for finding which parts have one: `--tests test,spec`.
+    let tests = flag("--tests").unwrap_or_else(|| "test".into());
+    let dirs: Vec<&str> = tests.split(',').collect();
+    // A workflow with a QA step is built test first, one part at a time.
+    // The tester's own folder: only it writes there, and it writes nowhere else.
+    let journeys = flag("--journeys").unwrap_or_else(|| "test/journeys".into());
+    // `--journeys a,b`: where the tests share helpers kept in a folder of their own, that folder is the tester's too.
+    let theirs: Vec<String> = journeys.split(',').map(|dir| if project == "." { dir.to_string() } else { format!("{project}/{dir}") }).collect();
+    let is_theirs = |path: &String| theirs.iter().any(|dir| path.strip_prefix(dir.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
+    let number = |name: &str, default: usize| flag(name).and_then(|n| n.parse().ok()).unwrap_or(default);
+    // Fix rounds, for the builder after a failed run and for the tester sent back; and disputes a visit.
+    let (rounds, disputes) = (number("--rounds", 3), number("--disputes", 2));
+    // What in a failed test's first lines says the test itself broke, whatever the app does.
+    let unsound = flag("--unsound").unwrap_or_else(|| "TypeError|ReferenceError|SyntaxError|is not a function|is not defined|Cannot find module|does not load|ERR_CONNECTION_REFUSED|(CompileError)|(UndefinedFunctionError)|(TokenMissingError)|(FunctionClauseError)|(KeyError)|(MatchError)|(BadArityError)".into());
+    let unsound: Vec<&str> = unsound.split('|').collect();
+    // This visit: what was recorded since the work last came to rest here. Rounds are counted in it.
+    let visit = &evidence[evidence.iter().rposition(|e| e["name"] == "arrived").map_or(0, |i| i + 1)..];
+    let count = |name: &str, verdict: &str| visit.iter().filter(|e| e["name"] == name && e["verdict"] == verdict).count();
+    let test_first = line.workflows.iter().any(|w| w.name == workflow && w.steps.iter().any(|s| s.actor == "qa"));
+
+    // An agent lasts as long as its work: each kind of agent on a work carries on its own conversation from step
+    // to step. The product manager, the architect and the project manager are each one conversation for the project,
+    // carried from work to work.
+    let sessions = copy::kept(repo).map(|dir| dir.join("sessions"));
+    let session = |actor: &str| {
+        let dir = sessions.clone().ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(match actor {
+            "product_manager" | "architect" | "manager" => dir.join(format!("{actor}.json")),
+            _ => dir.join(format!("{workflow}-{key}-{actor}.json")),
+        })
+    };
+
+    let left = |as_name: &str, out: &Outcome| match out.pointer.is_empty() {
+        true => json!([]),
+        false => json!([{ "name": as_name, "verdict": out.verdict, "pointer": out.pointer }]),
+    };
+    let say = |out: &Outcome, evidence: Value| json!({ "verdict": out.verdict, "note": out.note, "evidence": evidence });
+
+    // A station whose work main already has is passed through: its copy step said so, and every later step agrees.
+    if actor != "copy" && evidence.iter().any(|e| e["name"] == "settled" && e["station"] == station.as_str()) {
+        return Ok(json!({ "verdict": "done", "note": "main already has it" }));
+    }
+    match actor.as_str() {
+        "copy" => {
+            let out = copy::own(repo, &workflow, &key, &project, &push);
+            // An order walks every station of its routing; one whose work is already on main has nothing to do there.
+            let folder = Path::new(&out.pointer).join(&project);
+            let settled = out.verdict == "done" && match workflow.as_str() {
+                "specify" => parts::specified(&folder, &key),
+                "plan" => parts::planned(&folder, &key),
+                _ => false,
+            };
+            if settled {
+                let mut evidence = left("copy", &out).as_array().cloned().unwrap_or_default();
+                evidence.push(json!({ "name": "settled", "verdict": "done", "note": format!("{key} needs no {workflow}: main already has it") }));
+                return Ok(say(&out, json!(evidence)));
+            }
+            // A stub is not built: the manager hears of it at hold, and the product manager from there.
+            if workflow == "story" && out.verdict == "done" && !parts::specified(&folder, &key) {
+                let note = format!("{key} is a stub on main: there is nothing to build until it is specified");
+                return Ok(json!({ "verdict": "refused", "note": note, "evidence": left("copy", &out) }));
+            }
+            // A story's build starts latched: certify fails until each enforced scenario has its test.
+            if workflow == "story" && out.verdict == "done" {
+                copy::latch(Path::new(&out.pointer), &project, &key);
+            }
+            Ok(say(&out, left("copy", &out)))
+        }
+        // The line brings its own tools and touches nothing of the app's: an app without the CodeMySpec steps is given
+        // them, committed, and one that has them is passed through. The app's tests stay in the library it has.
+        "kit" => {
+            let root = here()?;
+            if Path::new(&root).join(".claude/skills/specify").exists() {
+                return Ok(json!({ "verdict": "done", "note": "the app already has the steps" }));
+            }
+            // `--kit a,b`: each folder is laid over the app's root. One may link to skills kept elsewhere (the
+            // stack's plugin), so links are followed.
+            // shortcut: an app is given the kit once, when it has no `.claude/skills/specify`; a kit that changes later does not reach it.
+            let kit = flag("--kit").ok_or("--kit <dir> is missing, and this app does not have the steps")?;
+            let sh = "for kit in \"$@\"; do cp -RL \"$kit\"/. .; done; git add -A && git commit -q -m \"The steps and the stack's skills, as the line brings them\"";
+            let dirs: Vec<&str> = kit.split(',').collect();
+            match Command::new("sh").args(["-ec", sh, "kit"]).args(&dirs).current_dir(&root).status() {
+                Ok(status) if status.success() => Ok(json!({ "verdict": "done", "note": "the steps were added to the app" })),
+                _ => Err(format!("the steps at {kit} could not be added to {root}")),
+            }
+        }
+        "recipe" => {
+            let at = here()?;
+            // The recipe names the evidence it leaves by these: what it was run for, and one id for this run.
+            let run = Command::new("uuidgen").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default();
+            std::env::set_var("EVIDENCE_CONTEXT", format!("{name}/{key}"));
+            std::env::set_var("EVIDENCE_CORRELATION", run);
+            let mut out = match name.as_str() {
+                "certify" => copy::certify(Path::new(&at), &project),
+                "demo" => copy::demo(Path::new(&at), &project),
+                recipe => copy::recipe(Path::new(&at), &project, recipe),
+            };
+            // A journey is approved on what its owner can see: a demo that shows nothing is no demo.
+            if name == "demo" && out.verdict == "done" && !copy::shows(Path::new(&out.pointer)) {
+                out.verdict = "failed".into();
+                out.note = "The demo left no picture or video. A journey's owner approves it on what the demo shows: make the project's `demo` recipe walk this journey in a browser and leave a screenshot of each stage, or a recording, in the folder it is given.".into();
+            }
+            // What the recipe found goes to the server, pass or fail.
+            if let (Ok(server), Ok(token), Some(id)) = (std::env::var("FACTORY_SERVER"), std::env::var("FACTORY_TOKEN"), flag("--project-id")) {
+                copy::upload(Path::new(&at), &project, &server, &token, &id);
+            }
+            // Green with a part still untested goes round again, to its test.
+            let folder = Path::new(&at).join(&project);
+            if let (true, "done", Some(parts)) = (test_first && name == "run", out.verdict.as_str(), parts::of(&folder, &key)) {
+                if let Some(n) = parts.next(&folder, &key, &dirs) {
+                    out.verdict = "more".into();
+                    out.note = format!("{} {n} has no test yet", parts.word);
+                }
+            }
+            Ok(say(&out, left(&format!("{name}_results"), &out)))
+        }
+        "merge" => {
+            let at = here()?;
+            // A demo its owner approved is on record in the main copy's history for good.
+            let approved = latest("approve").is_some_and(|e| e["verdict"] == "done");
+            let trailers = if approved { vec![format!("Demo-Approved: {key}")] } else { vec![] };
+            // Story and journey files land only from the product manager's own workflows.
+            let product = ["specify", "personas", "interview"].contains(&workflow.as_str());
+            // What the product manager wrote lands only in the shape the server reads: sent back to be put right.
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            if let Some(wrong) = copy::misshapen(Path::new(&at), &main, parts::refused).filter(|_| product) {
+                return Ok(json!({ "verdict": "refused", "note": format!("Nothing landed. Put these right, commit, and pass again:\n{wrong}") }));
+            }
+            let out = copy::promote(Path::new(&at), &key, &push, &trailers, product);
+            if out.verdict != "done" {
+                return Ok(say(&out, json!([])));
+            }
+            // The work is done: its agents are forgotten.
+            for file in sessions.iter().flat_map(std::fs::read_dir).flatten().flatten() {
+                if file.file_name().to_string_lossy().starts_with(&format!("{workflow}-{key}-")) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+            // Its browser goes with it; a machine without agent-browser has none to close.
+            let _ = Command::new("agent-browser").args(["--session", &key, "close"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let gone = copy::remove(repo, &workflow, &key, &project);
+            let note = [out.note.clone(), gone.note].iter().filter(|n| !n.is_empty()).cloned().collect::<Vec<_>>().join("\n");
+            // The server gives a journey out only when its file is on main (one ordered after a work still open is checked again when that work ends): the product manager is told when that is.
+            let told = match product {
+                true => json!([{ "from": "manager", "to": "product_manager", "text": format!("Your work `{key}` has landed: what it wrote is on main now. Queue the journeys it wrote that are to be built (`create_queue_entry`, kind `journey`), in the order you meant, each `after` the one before it.") }]),
+                false => json!([]),
+            };
+            Ok(json!({ "verdict": "done", "note": note, "evidence": left("landed", &out), "messages": told }))
+        }
+        "wait" if name == "ci" && flag("--ci").as_deref() == Some("none") => Ok(json!({ "verdict": "done", "note": "this project has no CI" })),
+        // Decided outside: recorded on the traveler by whoever decides.
+        "wait" | "owner" => Ok(json!({})),
+        // A seat is worked from outside the plant: an agent that is talking to the person is told what the step
+        // asks, does it in the copy, commits, and hands in how it ended. Each time the work waits it leaves the
+        // brief as `seat` evidence, which is what the server's `wait_for_work` gives the agent.
+        "seat" => {
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is a seat's")?;
+            let cwd = made.unwrap_or_else(|| repo.join(&project).to_string_lossy().to_string());
+            let mut ends = vec!["done".to_string(), "stuck".to_string()];
+            ends.extend(work["step"]["on"].as_object().into_iter().flat_map(|on| on.keys().cloned()));
+            let makes = (workflow == "interview" && name == "interview").then_some(".code_my_spec/request.md");
+            let refused = match evidence.last().filter(|e| e["name"] == "handed") {
+                None => None,
+                Some(handed) => {
+                    let (verdict, dirty) = (text(&handed["verdict"]), copy::dirty(Path::new(&cwd)));
+                    match () {
+                        _ if !ends.contains(&verdict) => Some(format!("`{verdict}` is not a way this step can end.")),
+                        _ if verdict == "stuck" => return Ok(json!({ "verdict": verdict, "note": text(&handed["note"]) })),
+                        _ if !dirty.is_empty() => Some(format!("these are not committed: {}. Commit them with git.", dirty.join(", "))),
+                        _ if makes.is_some_and(|file| !Path::new(&cwd).join(file).exists()) => Some(format!("`{}` is not there. Write it and commit it.", makes.unwrap_or_default())),
+                        _ => return Ok(json!({ "verdict": verdict, "note": text(&handed["note"]) })),
+                    }
+                }
+            };
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            let mut said = vec![];
+            if let Some(why) = &refused {
+                said.push(format!("Your last hand-in was refused: {why} Then hand in again."));
+            }
+            if let Some(note) = work["traveler"]["note"].as_str().filter(|note| !note.trim().is_empty()) {
+                said.push(format!("What was asked for, in the words of whoever asked:\n\n{note}"));
+            }
+            said.push(brief);
+            // The seat's own earlier briefs are not news to the agent: left in, a refusal repeats the brief.
+            let news: Vec<Value> = evidence.iter().filter(|e| e["name"] != "seat" && e["name"] != "handed").cloned().collect();
+            said.push(message(Path::new(&cwd), &key, &name, &main, &news, None));
+            said.push(format!("Work in `{cwd}`: change the files there, on the branch it is on, and commit with git."));
+            said.push(format!("The step can end: {}. `stuck` hands the work to the project's manager with your note.", ends.join(", ")));
+            let verdict = if refused.is_some() { "refused" } else { "waiting" };
+            Ok(json!({ "evidence": [{ "name": "seat", "verdict": verdict, "note": said.join("\n\n") }] }))
+        }
+        // QA said the part is already met, and its test passes: there is nothing for the coder to build.
+        "coder" if evidence.iter().rev().find(|e| e["name"] != "part").is_some_and(|e| e["name"] == "specify" && e["verdict"] == "done") && latest("part").is_some_and(|e| e["verdict"] == "met") => {
+            Ok(json!({ "verdict": "done", "note": "already met: nothing to build" }))
+        }
+        // The builder disputes a test: the tester corrects it or refuses, and the work goes back to the builder.
+        "tester" if name == "dispute" => {
+            // The open dispute: the latest, if nothing has ruled on it since.
+            let Some(dispute) = evidence.iter().rev().take_while(|e| e["name"] != "ruling").find(|e| e["verdict"] == "disputed") else {
+                return Ok(json!({ "verdict": "done", "note": "nothing is disputed" }));
+            };
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is an agent's")?;
+            let at = here()?;
+            let root = Path::new(&at);
+            // Sent back for a correction that itself breaks, it is told why; past the rounds it is the manager's.
+            let again: Vec<&Value> = evidence.iter().rev().take_while(|e| e["verdict"] != "disputed").filter(|e| e["name"] == name.as_str() && e["verdict"] == "again").collect();
+            if again.len() > rounds {
+                return Ok(json!({ "verdict": "unsound", "note": format!("The tester's correction still breaks after being sent back {rounds} times. The last reason:\n\n{}", again.first().map(|e| text(&e["note"])).unwrap_or_default()) }));
+            }
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            let why = again.first().map(|e| text(&e["note"]) + "\n\n").unwrap_or_default();
+            let ask = format!("{why}The builder disputes these tests, and says why:\n\n{}", text(&dispute["note"]));
+            let before = copy::head(root);
+            let said = agent(&input, &format!("{brief}\n\n{}\n\n{ask}", message(root, &key, &name, &main, &[], session(&actor).as_deref())), &name, tools(&name), &at, session(&actor).as_deref(), &actor)?;
+            let undone = tests_only(root, &before, &theirs, &is_theirs);
+            // Anything but an answer to the dispute is an exception, and says so itself.
+            if !["upheld", "refused", "done"].contains(&said["verdict"].as_str().unwrap_or_default()) {
+                return Ok(said);
+            }
+            // The ruling is what happened to the tests, not what was said: changed is upheld, left alone is refused.
+            let wrote: Vec<String> = copy::changed(root, &before).into_iter().filter(&is_theirs).collect();
+            if wrote.is_empty() {
+                let note = format!("The tester refused the dispute, and its tests stand. Its reason:\n\n{}{undone}", text(&said["note"]));
+                return Ok(json!({ "verdict": "done", "note": note, "evidence": [{ "name": "ruling", "verdict": "refused", "note": note }] }));
+            }
+            // A corrected test must still not break of itself. The app is half built, so nothing else is asked of the run.
+            let ran = copy::recipe(root, &project, "run");
+            let failed = report::failures(Path::new(&ran.pointer), &key, "stage");
+            let wrong = report::unsound(&failed, &unsound);
+            if !wrong.is_empty() {
+                return Ok(json!({ "verdict": "again", "note": format!("{WRONG_WAY}\n{}", report::compact(wrong, "stage")) }));
+            }
+            let note = format!("The tester upheld the dispute and changed {}. Its answer:\n\n{}{undone}", wrote.join(", "), text(&said["note"]));
+            Ok(json!({ "verdict": "done", "note": note, "evidence": [
+                { "name": "ruling", "verdict": "upheld", "note": note },
+                { "name": "specified", "verdict": "done", "pointer": copy::head(root) }
+            ] }))
+        }
+        "qa" | "tester" => {
+            let tester = actor == "tester";
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is an agent's")?;
+            let at = here()?;
+            let folder = Path::new(&at).join(&project);
+            // The tester's folder is searched for tests wherever it is.
+            let mut dirs = dirs.clone();
+            if tester && !dirs.iter().any(|dir| journeys == *dir || journeys.starts_with(&format!("{dir}/"))) {
+                dirs.push(&journeys);
+            }
+            let dirs = &dirs;
+            // Seen live: a journey handed in without its stages crashed the loop. It is stopped, saying so.
+            let Some(parts) = parts::of(&folder, &key) else {
+                return Ok(json!({ "verdict": "empty", "note": format!("this {kind} has no parts to build; hand it in again with them") }));
+            };
+            // QA writes every missing test in one turn. Sent back, it is asked about the same parts.
+            // Seen live: a test, a build and a suite run per stage took 59 of a 92 minute job, 26 stages one at a time.
+            let again: Option<Vec<usize>> = latest("part").filter(|e| e["verdict"] == "again").map(|e| text(&e["pointer"]).split(',').filter_map(|n| n.parse().ok()).collect());
+            let todo = again.clone().filter(|parts| !parts.is_empty()).unwrap_or_else(|| parts.missing(&folder, &key, dirs));
+            if todo.is_empty() {
+                return Ok(json!({ "verdict": "done", "note": format!("every {} has its test", parts.word) }));
+            }
+            let word = parts.word;
+            // Sent back and sent back, the tests are not getting sound: the manager's, with the last reason.
+            if tester && count(&name, "again") > rounds {
+                let last = latest("part").map(|e| text(&e["note"])).unwrap_or_default();
+                return Ok(json!({ "verdict": "unsound", "note": format!("The tests are still not sound after being sent back {rounds} times. The last reason:\n\n{last}") }));
+            }
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            let list: Vec<String> = todo.iter().map(|n| format!("{word} {n}: {}", parts.texts[n - 1])).collect();
+            let ask = format!(
+                "Write one test for each {word} below, each with the text \"{key}: {word} N\" in its name, N being its number. \
+                 Together they must fail against the code as it stands. If the code already meets every one of them, commit the honest tests and call `verdict` with `met` and why.\n\n{}",
+                list.join("\n")
+            );
+            // Sent back, it is told why: its own last turn is the newest thing on the traveler, so nothing else says it.
+            let why = again.and(latest("part")).map(|e| text(&e["note"]) + "\n\n").unwrap_or_default();
+            let ask = why + &ask;
+            let before = copy::head(Path::new(&at));
+            let said = agent(&input, &format!("{brief}\n\n{}\n\n{ask}", message(Path::new(&at), &key, &name, &main, &evidence, session(&actor).as_deref())), &name, tools(&name), &at, session(&actor).as_deref(), &actor)?;
+            let met = said["verdict"] == "met";
+            let undone = if tester { tests_only(Path::new(&at), &before, &theirs, &is_theirs) } else { String::new() };
+            // Where QA left its tests is kept, so a reviewer is shown what changed in them since.
+            let head = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&at).output().ok().map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()).unwrap_or_default();
+            let numbers = |parts: &[usize]| parts.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+            let sent = |verdict: &str, note: String, parts: &[usize]| {
+                let note = note + &undone;
+                json!({ "verdict": if verdict == "again" { "again" } else { "done" }, "note": note, "evidence": [
+                    { "name": "specified", "verdict": "done", "pointer": head },
+                    { "name": "part", "verdict": verdict, "note": note, "pointer": numbers(parts) }
+                ] })
+            };
+            let part = |verdict: &str, note: String| sent(verdict, note, &todo);
+            let named = parts.named(&folder, &key, dirs);
+            let unnamed: Vec<usize> = todo.iter().copied().filter(|n| !named.contains(n)).collect();
+            if !unnamed.is_empty() {
+                return Ok(part("again", format!("No test names {word} {}. Write each with the text \"{key}: {word} N\" in its name, and commit with git.", numbers(&unnamed))));
+            }
+            // The system runs the tests itself: new tests that all pass assert nothing new, unless every part was already met.
+            let ran = copy::recipe(Path::new(&at), &project, "run");
+            // The tester's tests are proven sound before anyone builds to them: each fails, and fails the right way.
+            if tester && ran.verdict != "done" {
+                let failed = report::failures(Path::new(&ran.pointer), &key, word);
+                if !failed.iter().any(|f| f.part.is_some()) {
+                    return Ok(part("again", format!("The run failed and its report names no failing {word}'s test, so the tests did not run as tests: they could not be loaded, or the run broke before them. Put that right. The end of what the run printed:\n\n{}", ran.note)));
+                }
+                let wrong = report::unsound(&failed, &unsound);
+                if !wrong.is_empty() {
+                    let theirs: Vec<usize> = wrong.iter().filter_map(|f| f.part).collect();
+                    return Ok(sent("again", format!("{WRONG_WAY}\n{}", report::compact(wrong, word)), if theirs.is_empty() { &todo } else { &theirs }));
+                }
+                let stages = failed.iter().filter(|f| f.part.is_some()).count();
+                return Ok(part("red", format!("{stages} of {} {word}s have a test that fails because what it looks for is not built yet.", parts.texts.len())));
+            }
+            Ok(match (ran.verdict.as_str(), met) {
+                ("done", true) => part("met", text(&said["note"])),
+                ("done", false) => part(
+                    "again",
+                    format!("The new tests all pass already. Make them assert what is not built yet, or, if the code already meets every {word}, call `verdict` with `met` and why."),
+                ),
+                _ => part("red", ran.note),
+            })
+        }
+        // The builder: one conversation with the steps before it, told what fails in a line each, and bounded.
+        "builder" => {
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is an agent's")?;
+            let at = here()?;
+            let root = Path::new(&at);
+            let (word, all) = parts::of(&root.join(&project), &key).map_or(("stage", 0), |parts| (parts.word, parts.texts.len()));
+            // A fix round is a turn that follows a failed run. What still fails is read from that run's report.
+            let failed = count("run", "failed");
+            let ran = visit.iter().rposition(|e| e["name"] == "run" && e["verdict"] == "failed");
+            let found = latest("run_results").map(|e| report::failures(Path::new(&text(&e["pointer"])), &key, word)).filter(|found| !found.is_empty());
+            let still = found.map(|found| {
+                let parts = found.iter().filter(|f| f.part.is_some()).count();
+                let others = match found.len() - parts {
+                    0 => String::new(),
+                    n => format!(", and {n} other tests"),
+                };
+                format!("{parts} of {all} {word}s fail{others}:\n{}", report::compact(&found, word))
+            });
+            let tried: Vec<String> = visit.iter().filter(|e| e["name"] == name.as_str()).enumerate().map(|(i, e)| format!("{}. ({}) {}", i + 1, text(&e["verdict"]), text(&e["note"]).chars().take(400).collect::<String>())).collect();
+            let tried = format!("What each of the builder's turns said it did:\n{}", tried.join("\n"));
+            if failed > rounds {
+                let still = still.or(ran.map(|i| text(&visit[i]["note"]))).unwrap_or_default();
+                return Ok(json!({ "verdict": "spent", "note": format!("The tests still fail after {rounds} fix rounds.\n\n{still}\n\n{tried}") }));
+            }
+            let role = "product_manager";
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            // The failed run's wall of output is not passed on: which stages fail, and the first lines of each.
+            let mut told = evidence.clone();
+            let from = evidence.len() - visit.len();
+            if let (Some(i), Some(still)) = (ran, &still) {
+                told[from + i]["note"] = json!(format!("{still}\n\nThis is fix round {failed} of {rounds}. Past the last, the work is taken off the builder."));
+            }
+            let said = message(root, &key, &name, &main, &told, session(role).as_deref());
+            let before = copy::head(root);
+            let mut answer = agent(&input, &format!("{brief}\n\n{said}"), &name, tools(&name), &at, session(role).as_deref(), role)?;
+            let mut left = vec![];
+            // Enforced, not asked: whatever the turn did under the tester's folder is undone.
+            let touched: Vec<String> = copy::changed(root, &before).into_iter().filter(&is_theirs).collect();
+            if !touched.is_empty() {
+                copy::keep_as(root, &before, &touched, "The tester's tests put back: not the builder's to change");
+                let note = format!("Refused: the tester's tests are never the builder's to change, so these were put back as they were: {}.", touched.join(", "));
+                answer["note"] = json!(format!("{}\n\n{note}", text(&answer["note"])));
+                left.push(json!({ "name": "tampered", "verdict": "put_back", "note": touched.join(", ") }));
+            }
+            // Disputes are bounded: one more than that and the two cannot settle it, so the manager does.
+            if answer["verdict"] == "disputed" && count(&name, "disputed") >= disputes {
+                answer["verdict"] = json!("deadlocked");
+                answer["note"] = json!(format!("The builder disputes the tests again, after {disputes} disputes already answered:\n\n{}", text(&answer["note"])));
+            }
+            answer["evidence"] = json!(left);
+            Ok(answer)
+        }
+        // An agent's brief is its workflow's own: `<prompts>/<workflow>/<step>.md`, with what this work is said after it.
+        _ => {
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is an agent's")?;
+            let cwd = made.unwrap_or_else(|| repo.join(&project).to_string_lossy().to_string());
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            let mut said = message(Path::new(&cwd), &key, &name, &main, &evidence, session(&actor).as_deref());
+            // What whoever ordered the work said of it, in their own words.
+            if let Some(note) = work["traveler"]["note"].as_str().filter(|note| !note.trim().is_empty()) {
+                said = format!("What was asked for, in the words of whoever asked:\n\n{note}\n\n{said}");
+            }
+            // Facts for a reviewer, never a rule: nothing in them fails a step.
+            if actor == "reviewer" {
+                let guards = flag("--guards").unwrap_or_default();
+                said = [said, facts(Path::new(&cwd), &main, &guards, &dirs, &evidence)].join("\n\n");
+            }
+            let before = (station == factory::HOLD).then(|| copy::head(Path::new(&cwd)));
+            // One who judges or sorts has a shell to look with, and leaves the checkout as it found it.
+            let found = (tools(&name) == "read,bash").then(|| copy::dirty(Path::new(&cwd)));
+            let mut answer = agent(&input, &format!("{brief}\n\n{said}"), &name, tools(&name), &cwd, session(&actor).as_deref(), &actor)?;
+            // Done is what was left, not what was said: a step is asked once more for the file it makes.
+            let makes = match (workflow.as_str(), name.as_str()) {
+                ("interview", "specify") => Some(format!(".code_my_spec/journeys/{key}.yml")),
+                ("interview", "plan") => Some(".code_my_spec/plan.md".to_string()),
+                ("interview", "tasks") => Some(".code_my_spec/tasks.md".to_string()),
+                _ => None,
+            };
+            let missing = |file: &String| !Path::new(&cwd).join(file).exists();
+            if let Some(file) = makes.filter(|file| answer["verdict"] == "done" && missing(file)) {
+                answer = agent(&input, &format!("You called `verdict` with `done`, but `{file}` is not there. Write it, commit it with git, and call `verdict` again."), &name, tools(&name), &cwd, session(&actor).as_deref(), &actor)?;
+                if answer["verdict"] == "done" && missing(&file) {
+                    answer = json!({ "verdict": "error", "note": format!("The step said done twice and never left `{file}`.") });
+                }
+            }
+            let wrote = found.map(|before| copy::left_as_found(Path::new(&cwd), &before)).unwrap_or_default();
+            if !wrote.is_empty() {
+                answer["note"] = json!(format!("{}\n\nRefused: this step changes no file, so these were put back as they were: {}.", text(&answer["note"]), wrote.join(", ")));
+            }
+            // Seen live: with an interview stopped, the manager wrote the stories itself and they landed unconfirmed.
+            let undone = before.map(|since| copy::put_back(Path::new(&cwd), &since, &main)).unwrap_or_default();
+            if !undone.is_empty() {
+                answer["note"] = json!(format!("{}\n\nRefused: story and journey files are never the manager's to change, so these were put back as they were: {}.", text(&answer["note"]), undone.join(", ")));
+            }
+            // A plan sent back twice and still failing its check is not being put right: the manager's.
+            if workflow == "interview" && name == "review" && answer["verdict"] == "failed" && count(&name, "failed") >= 2 {
+                answer["verdict"] = json!("unanswered");
+            }
+            // The manager taps out: it messages support and leaves its step unfinished, so the work waits where it
+            // is. Support's answer comes to the manager as a message, and the manager then says what becomes of the work.
+            match (station == factory::HOLD, answer["verdict"].as_str().unwrap_or_default()) {
+                (true, verdict) if verdict != "done" => Ok(json!({ "messages": [{ "from": actor, "to": "support", "text": format!("About the work `{key}`: {}", text(&answer["note"])) }] })),
+                // A round of questions is with the person: nothing is said, so the work waits, and the answers
+                // come to the agent as a message.
+                (false, "asked") => Ok(json!({})),
+                _ => Ok(answer),
+            }
+        }
+    }
+}
+
+const WRONG_WAY: &str = "These tests fail the wrong way: the test itself breaks, so it checks nothing of a page. Each must fail only because the page or control it looks for is not there yet. Put each right and commit:";
+
+/// After a tester's turn: what it changed outside its own folder since `before` is put back, and what it left
+/// uncommitted in its folder is committed. Gives what to add to its note, if anything was put back.
+fn tests_only(root: &Path, before: &str, theirs: &[String], is_theirs: &dyn Fn(&String) -> bool) -> String {
+    let outside: Vec<String> = copy::changed(root, before).into_iter().filter(|path| !is_theirs(path)).collect();
+    copy::keep_as(root, before, &outside, "Put back: the tester changes only its tests");
+    theirs.iter().for_each(|dir| copy::commit_under(root, dir, "The tester's tests, as it left them"));
+    match outside.is_empty() {
+        true => String::new(),
+        false => format!("\n\nRefused: the tester changes only its tests, so these were put back as they were: {}.", outside.join(", ")),
+    }
+}
+
+/// The workflow a traveler is worked under where it is.
+fn workflow_of(line: &factory::Config, traveler: &Value) -> String {
+    let (kind, station) = (traveler["kind"].as_str().unwrap_or_default(), traveler["station"].as_str().unwrap_or_default());
+    match station == factory::HOLD {
+        true => line.hold.run.clone(),
+        false => line
+            .routing(kind, traveler["version"].as_u64().unwrap_or(1) as u32)
+            .and_then(|routing| routing.operations.iter().find(|op| op.at == station))
+            .and_then(|op| op.run.clone()),
+    }
+    .unwrap_or_else(|| kind.to_string())
+}
+
+/// A message for one of the plant's workers, as the harness's `message` hook: the role's agent reads it, in its
+/// own lasting conversation, and answers. Messages are between roles, never to a work. A role that is answered
+/// about a work it left waiting (the manager by support, the product manager by the person) says for itself
+/// that the work's step is done, naming the work.
+fn message_for(repo: &Path, project: &str, flag: &dyn Fn(&str) -> Option<String>, given: &Value) -> Result<Value, String> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let message = &given["message"];
+    // The server says which work a round of answers is for; any other message names its work in its words, if it has one.
+    let (role, about) = (text(&message["to"]), text(&message["work"]));
+    let prompts = flag("--prompts").ok_or("--prompts <dir> is missing")?;
+    let line = cms_line::line();
+    let hold = line.hold.run.clone().unwrap_or_default();
+    let brief = match role.as_str() {
+        "support" => format!("{prompts}/answer/answer.md"),
+        _ => format!("{prompts}/message/{role}.md"),
+    };
+    let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{role} has no brief to read a message by: {brief}: {e}"))?;
+    // The step a work waits at for this role: the manager's at hold, anyone else's round of questions.
+    let step = if role == "manager" { hold.clone() } else { "interview".to_string() };
+    let mut said = format!("A message has come for you, from {}:\n\n{}", text(&message["from"]), text(&message["text"]));
+    if !about.is_empty() {
+        said += &format!("\n\nIt is about the work `{about}`, and you are in that work's copy.");
+    }
+    if role != "support" {
+        said += &format!(
+            "\n\nIf this settles a work you left waiting at its `{step}` step, do what is left of that step and call `verdict` with `done`, \
+             its `pointer` the work's id: the work then goes on. Call it with `asked` when you have asked the person another round, \
+             and with `reply` to answer the sender and leave any work waiting."
+        );
+    }
+    // The copy of the work it concerns, where there is one, is where the agent looks.
+    let copy = Some(copy::root(repo, &about)).filter(|root| !about.is_empty() && root.exists());
+    let in_copy = copy.is_some();
+    let cwd = copy.unwrap_or_else(|| repo.join(project)).to_string_lossy().to_string();
+    let sessions = copy::kept(repo).map(|dir| dir.join("sessions"))?;
+    std::fs::create_dir_all(&sessions).map_err(|e| e.to_string())?;
+    let input = json!({ "step": { "name": "message" }, "message": message }).to_string();
+    // With no work's copy to be in, the manager is in the main copy, where a commit skips review: it only reads.
+    let tools = match (role.as_str(), in_copy) {
+        ("manager", true) => tools(&hold),
+        ("manager", false) => "read",
+        _ => tools("interview"),
+    };
+    let before = (role == "manager" && in_copy).then(|| copy::head(Path::new(&cwd)));
+    let answer = agent(&input, &format!("{brief}\n\n{said}"), "message", tools, &cwd, Some(&sessions.join(format!("{role}.json"))), &role)?;
+    let undone = before.map(|since| copy::put_back(Path::new(&cwd), &since, &copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into()))).unwrap_or_default();
+    let mut note = text(&answer["note"]);
+    if !undone.is_empty() {
+        note += &format!("\n\nRefused: story and journey files are never the manager's to change, so these were put back as they were: {}.", undone.join(", "));
+    }
+    let key = [text(&answer["pointer"]), about].into_iter().find(|k| !k.is_empty());
+    Ok(match (answer["verdict"].as_str().unwrap_or_default(), key) {
+        ("nothing" | "asked", _) => json!({}),
+        ("done", Some(key)) if role != "support" => json!({ "evidence": [{ "key": key, "name": step, "verdict": "done", "note": note }] }),
+        _ => json!({ "messages": [{ "text": note }] }),
+    })
+}
+
+// What each agent's step may use, as the old loop's workflow files gave them: one that judges or sorts changes nothing.
+fn tools(step: &str) -> &'static str {
+    match step {
+        "review" | "triage" | "groom" => "read,bash",
+        "interview" => "read,write,bash",
+        _ => "read,edit,write,bash",
+    }
+}
+
+/// The static review: what changed, changes to what keeps tests honest (`--guards`: paths, or `*suffix`),
+/// tests changed after QA last wrote them, and the parts QA said were already met.
+fn facts(copy: &Path, main: &str, guards: &str, tests: &[&str], evidence: &[Value]) -> String {
+    let git = |args: &[&str]| Command::new("git").args(args).current_dir(copy).output().ok().map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_string()).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let mut facts = vec![];
+    let stat = git(&["diff", "--stat", &format!("{main}...HEAD")]);
+    if !stat.is_empty() {
+        facts.push(format!("What changed:\n{stat}"));
+    }
+    let guarded: Vec<String> = git(&["diff", "--name-only", &format!("{main}...HEAD")])
+        .lines()
+        .filter(|path| guards.split(',').filter(|g| !g.is_empty()).any(|g| match g.strip_prefix('*') {
+            Some(suffix) => path.ends_with(suffix),
+            None => *path == g || path.starts_with(&format!("{g}/")),
+        }))
+        .map(|path| format!("- {path}"))
+        .collect();
+    if !guarded.is_empty() {
+        facts.push(format!("Changes to the test boundary and its guards:\n{}\n\nA reviewer should look at each of these, since they are what keep tests honest.", guarded.join("\n")));
+    }
+    if let Some(at) = evidence.iter().rev().find(|e| e["name"] == "specified").map(|e| text(&e["pointer"])) {
+        let changed = git(&[&["diff", "--stat", &at, "HEAD", "--"], tests].concat());
+        if !changed.is_empty() {
+            facts.push(format!("Tests changed after QA last wrote them:\n{changed}"));
+        }
+    }
+    let named = |name: &str| evidence.iter().filter(|e| e["name"] == name).map(|e| format!("- {}: {}", text(&e["verdict"]), text(&e["note"]).lines().next().unwrap_or_default())).collect::<Vec<_>>();
+    if !named("tampered").is_empty() {
+        facts.push(format!("The builder changed the tester's tests, and the line put them back:\n{}", named("tampered").join("\n")));
+    }
+    let met: Vec<String> = evidence.iter().filter(|e| e["name"] == "part" && e["verdict"] == "met").map(|e| text(&e["note"])).collect();
+    if !met.is_empty() {
+        facts.push(format!("Criteria QA said were already met:\n{}", met.join("\n")));
+    }
+    facts.join("\n\n")
+}
+
+/// What the agent is told after its brief: what sent the work back to it, the work's own file so it never
+/// goes looking among its neighbours', and how the brief's words map to this line's.
+fn message(copy: &Path, key: &str, step: &str, main: &str, evidence: &[Value], session: Option<&Path>) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let mut said = vec![];
+    // The latest thing that did not pass, if it is newer than this step's own last turn.
+    let failed = evidence.iter().rev().take_while(|e| e["name"] != step).find(|e| {
+        let verdict = text(&e["verdict"]);
+        e["name"] != "arrived" && !verdict.is_empty() && verdict != "done" && !text(&e["note"]).is_empty()
+    });
+    // What the manager said of the work when it sent it back, if that is newer than this step's own last turn.
+    let hold = cms_line::line().hold.run.unwrap_or_default();
+    if let Some(e) = evidence.iter().rev().take_while(|e| e["name"] != step).find(|e| e["name"] == hold.as_str() && e["verdict"] == "done" && !text(&e["note"]).is_empty()) {
+        said.push(format!("The manager sent this work back to you with a note:\n\n{}", text(&e["note"])));
+    }
+    if let Some(e) = failed {
+        said.push(format!("The {} step ended `{}`:\n\n{}", text(&e["name"]), text(&e["verdict"]), text(&e["note"])));
+    }
+    // Seen live: agents shown criteria alone went to the story files for the story, and built a neighbour's.
+    let own = [".code_my_spec/journeys", ".code_my_spec/stories", "stories", "issues"]
+        .iter()
+        .flat_map(|dir| ["yml", "md"].map(|ext| format!("{dir}/{key}.{ext}")))
+        .find_map(|path| std::fs::read_to_string(copy.join(&path)).ok().map(|file| (path, file)));
+    match own {
+        // The work's own text, once: an agent carrying on has it.
+        Some(_) if session.is_some_and(Path::exists) && !["product_manager", "architect", "manager"].iter().any(|a| session.is_some_and(|s| s.ends_with(format!("{a}.json")))) => said.push(format!("This work is `{key}`, as before.")),
+        Some((path, file)) => said.push(format!("This work is `{key}`. Its own file, `{path}`, and no other's:\n\n{}", file.trim_end())),
+        None => said.push(format!("This work is `{key}`.")),
+    }
+    said.push(format!(
+        "The main branch is `{main}`: review and diff against it. You are in the work's own copy, on its own branch.\n\n\
+         Where your brief says pass, that is the verdict `done`; fail is `failed` with your note. Never `git add -f` a path \
+         .gitignore names."
+    ));
+    said.join("\n\n")
+}
+
+// An agent's step: `linehand step` in the copy, given the same work, its answer passed on.
+// One that stops without its verdict is asked for it once more, in the same conversation.
+fn agent(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, session: Option<&Path>, role: &str) -> Result<Value, String> {
+    match agent_once(input, brief, step, tools, cwd, session, role) {
+        Err(why) if session.is_some() && (why.contains("without a verdict") || why.contains("gave no verdict")) => {
+            agent_once(input, "You stopped before calling `verdict`. Change nothing more: call `verdict` now, for the step you were on.", step, tools, cwd, session, role)
+        }
+        said => said,
+    }
+}
+
+fn agent_once(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, session: Option<&Path>, role: &str) -> Result<Value, String> {
+    // LINEHAND_BIN names the runner; ALLOY_BIN is the older name for the same thing.
+    let linehand = std::env::var("LINEHAND_BIN").or_else(|_| std::env::var("ALLOY_BIN")).unwrap_or_else(|_| "linehand".into());
+    // linehand reads the brief from a folder, by the step's name.
+    let dir = std::env::temp_dir().join(format!("cms-step-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Seen live: an interview found no `ask_questions` among its tools, asked nothing, and its stubs landed unconfirmed.
+    // A story is built only when the product manager orders it: nothing does so for it.
+    // Seen live: asked to rework four landed journeys, it edited their files, was refused the queue, and stopped with nothing ordered.
+    let brief = match role == "product_manager" {
+        true => format!("{brief}\n\nWrite story stubs as above, but nothing orders a story for you: a journey is built whole, straight from its stages, and its stories stay written down as the record of what was asked. So put the rules a stage must keep (what is refused, what is never allowed) in that stage's `done_when`. Order a story to be specified and built on its own (`create_queue_entry` with kind `story` and its file's name, inside `run_script`) only when the person asks for that one thing by itself, or it is too involved to settle in its journey's one conversation. Most stories are never ordered. A journey is not ordered by its landing either, and the server gives one out only when its file is on main: you are told when this work has landed, and you queue each journey then (`create_queue_entry` with kind `journey` and its file's name), in the order they should be built, each `after` the one before. A journey that has landed is never built again under its own name: when a landed journey must change, write the change as a new journey file under a new name, holding the stages that change, and queue that."),
+        false => brief.to_string(),
+    };
+    let brief = brief.as_str();
+    let brief = match cms_line::role_tools(role).iter().any(|t| t == "run_script") {
+        true => format!("{brief}\n\nThe server's tools your brief names that are not among your own (`ask_questions`, and the issue and queue tools) are called inside `run_script`; `tool_docs` shows each."),
+        false => brief.to_string(),
+    };
+    std::fs::write(dir.join(format!("{step}.md")), brief).map_err(|e| e.to_string())?;
+    // What the agent did, kept where whoever runs the line says: `<CMS_STEP_LOGS>/<step>-<pid>.log`.
+    let log = std::env::var("CMS_STEP_LOGS").ok().map(|logs| Path::new(&logs).join(format!("{step}-{}.log", std::process::id())));
+    let (file, log) = log
+        .and_then(|path| match std::fs::File::create(&path) {
+            Ok(file) => Some((file, path)),
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                None
+            }
+        })
+        .unzip();
+    let to: Box<dyn Write + Send> = match file {
+        Some(file) => Box::new(file),
+        None => Box::new(std::io::stderr()),
+    };
+    let mut command = Command::new(&linehand);
+    // 200 turns: 25 ran out before a coder changed a line.
+    command.args(["step", "--prompts", &dir.to_string_lossy(), "--cwd", cwd, "--max-turns", "200", "--unrestricted", "--tools", tools]);
+    if let Some(file) = session {
+        command.arg("--session").arg(file);
+    }
+    // The step may name its model; otherwise linehand's own.
+    let model = serde_json::from_str::<Value>(input).ok().and_then(|work| work["step"]["model"].as_str().map(str::to_string)).unwrap_or_default();
+    if !model.is_empty() {
+        command.args(["--model", &model]);
+    }
+    // A signed-in plant's agents have the server's own tools, as the plant: the harness gives the address and a
+    // fresh token in the environment, and the file names them only as variables, so no token is written down.
+    let allowed = cms_line::role_tools(role);
+    if std::env::var("FACTORY_SERVER").is_ok() && std::env::var("FACTORY_TOKEN").is_ok() && !allowed.is_empty() {
+        let args: Vec<String> = std::env::args().collect();
+        let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let mut headers = json!({ "Authorization": "Bearer ${FACTORY_TOKEN}" });
+        if let Some(project) = flag("--project-id") {
+            headers["X-Project-ID"] = json!(project);
+        }
+        let url = format!("${{FACTORY_SERVER}}{}", flag("--mcp").unwrap_or_else(|| "/mcp/harness".into()));
+        let config = dir.join("mcp.json");
+        std::fs::write(&config, json!({ "mcpServers": { "codemyspec": { "url": url, "headers": headers } } }).to_string()).map_err(|e| e.to_string())?;
+        command.arg("--mcp-config").arg(config).arg("--mcp-tools").arg(allowed.join(","));
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{linehand}: {e}"))?;
+    // Read as it is written: linehand would wait on a full pipe.
+    let stderr = child.stderr.take();
+    let wrote = std::thread::spawn(move || stderr.map(|from| pass_on(from, to)).unwrap_or_default());
+    let _ = child.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().map_err(|e| format!("{linehand}: {e}"));
+    let wrote = wrote.join().unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = out?;
+    if !out.status.success() {
+        let kept = log.map(|path| format!(" (its log: {})", path.display())).unwrap_or_default();
+        // Hidden before it is cut, so no part of a secret is left at the cut.
+        let said = match copy::tail(&hide_secrets(wrote.trim())) {
+            end if end.is_empty() => "It printed nothing on stderr.".to_string(),
+            end => format!("The end of its stderr:\n{end}"),
+        };
+        return Err(format!("{linehand} ended with {}{kept}. {said}", out.status));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("{linehand} did not print JSON: {e}"))
+}
+
+/// Copies all of `from` to `to`, and gives back its end. One that cannot be written to is read to its end all the same.
+fn pass_on(mut from: impl Read, mut to: impl Write) -> String {
+    const KEPT: usize = 64 * 1024;
+    let mut end: Vec<u8> = vec![];
+    let mut buf = [0u8; 8192];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let _ = to.write_all(&buf[..n]);
+                end.extend_from_slice(&buf[..n]);
+                end.drain(..end.len().saturating_sub(KEPT));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&end).into_owned()
+}
+
+/// `text` without the values of the environment's secrets: a note goes to the server and to other agents.
+fn hide_secrets(text: &str) -> String {
+    let secret = |name: &str| ["TOKEN", "KEY", "SECRET", "PASSWORD"].iter().any(|word| name.to_uppercase().contains(word));
+    let mut secrets: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, value)| secret(name) && value.len() >= 6)
+        .collect();
+    // The longest first: one may begin with another.
+    secrets.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
+    secrets.iter().fold(text.to_string(), |text, (name, value)| text.replace(value.as_str(), &format!("<{name}>")))
+}

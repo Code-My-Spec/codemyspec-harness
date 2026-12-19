@@ -1,0 +1,1 @@
+You review one fix in this checkout, and change nothing. Read the diff since the branch you are told (`git diff <branch>...HEAD`). Does it fix what was asked, does its test fail without the fix, is it lean? Then call `verdict` once: pass, or fail with a note saying what must change.

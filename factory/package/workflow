@@ -1,0 +1,159 @@
+#!/bin/bash
+# The `workflow` command of the codemyspec Homebrew package: one plant (`harness serve` and `harness work`)
+# for each project in ~/.workflow. It reads the settings files 3.x wrote: `config.json`, and one in each
+# `projects/<name>/`. Each project's plant is kept in `plant/` beside its settings.
+# Written for macOS's bash 3.2.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+home=${WORKFLOW_HOME:-$HOME/.workflow}
+state="$home/plant"
+
+die() { echo "workflow: $*" >&2; exit 1; }
+
+configs() {
+  local file
+  for file in "$home/config.json" "$home"/projects/*/config.json; do [ -f "$file" ] && echo "$file"; done
+}
+
+# 3.x may name several servers; a project has one, the first.
+get() { jq -r "(.server // .servers[0] // {}) as \$server | $2 // empty" "$1"; }
+
+# http(s)://host of any address of a server, its socket's too.
+base() {
+  local rest=${1#*://}
+  case "$1" in
+    wss://*|https://*) echo "https://${rest%%[/?]*}" ;;
+    ws://*|http://*) echo "http://${rest%%[/?]*}" ;;
+    *) return 1 ;;
+  esac
+}
+
+init() {
+  local repo=$PWD server="" project="" name=""
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || die "$1 wants a value"
+    case "$1" in
+      --repo) repo=$2 ;; --server) server=$2 ;; --project) project=$2 ;; --name) name=$2 ;;
+      *) die "$1 is not a flag init takes: --repo, --server, --project, --name" ;;
+    esac
+    shift 2
+  done
+  repo=$(cd "$repo" 2>/dev/null && pwd) || die "--repo is not a directory"
+  git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$repo is not a git checkout"
+  base "$server" >/dev/null || die "--server wants the server's address, such as https://codemyspec.com"
+  [[ "$project" =~ ^[A-Za-z0-9-]+$ ]] || die "--project wants the project's id, from its page"
+  [ -n "$name" ] || name=$(basename "$repo" | LC_ALL=C tr -cs 'A-Za-z0-9._\n-' - | sed 's/^[.-]*//')
+  [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "give the project a --name of letters, digits, dots and dashes"
+  local file
+  while IFS= read -r file; do
+    [ "$(get "$file" '$server.project_id')" != "$project" ] || die "$file already has this project; change it there"
+  done < <(configs)
+  file="$home/projects/$name/config.json"
+  [ ! -e "$file" ] || die "$file already exists; give another --name"
+  mkdir -p "$(dirname "$file")"
+  jq -n --arg repo "$repo" --arg url "$server" --arg id "$project" \
+    '{manager: {repo: $repo}, server: {url: $url, project_id: $id}}' > "$file"
+  printf 'Wrote %s.\n\nNext:\n\n    workflow sign-in\n    brew services start codemyspec\n' "$file"
+}
+
+sign_in() {
+  local servers server
+  servers=$([ $# -gt 0 ] && base "$1" || configs | while IFS= read -r file; do base "$(get "$file" '$server.url')"; done | sort -u)
+  [ -n "$servers" ] || die "no project names a server; run workflow init first"
+  for server in $servers; do "$here/bin/harness" sign-in "$server" --state-dir "$state" || exit 1; done
+}
+
+# The harness's configuration for one project: the line as packaged, and the commands that run its steps.
+settings() {
+  local repo=$1 project=$2 id=$3 remote=$4 branch=$5 kit="$here/kit/codemyspec"
+  grep -qs '{:ash,' "$repo/$project/mix.exs" && kit="$kit,$here/kit/ash"
+  # A Rust app keeps its tests in tests/ and its browser walks in browser/tests.
+  local tests="" journeys=""
+  [ -f "$repo/$project/Cargo.toml" ] && { kit="$kit,$here/kit/rust"; tests=tests,browser/tests; journeys=tests/journeys,browser/tests; }
+  jq --arg step "$here/bin/cms-step" --arg prompts "$here/prompts" --arg repo "$repo" --arg project "$project" \
+    --arg id "$id" --arg remote "$remote" --arg branch "$branch" --arg kit "$kit" --arg tests "$tests" --arg journeys "$journeys" '
+    [$step, "--repo", $repo, "--project", $project, "--prompts", $prompts, "--branch", $branch, "--remote", $remote,
+     "--project-id", $id, "--kit", $kit] + (if $tests == "" then [] else ["--tests", $tests, "--journeys", $journeys] end) as $run
+    | . + {hooks: {perform: $run, check: [], parts: [], message: $run}, events: []}' "$here/line.json"
+}
+
+# Runs one project's plant until either half of it ends, or the service does. It is a process group of its own,
+# so its agents end with it and none is left working on a copy the next plant takes up.
+plant() {
+  local file=$1 dir repo project url id remote branch server tries=0
+  dir="$(dirname "$file")/plant"
+  repo=$(get "$file" .manager.repo); url=$(get "$file" '$server.url'); id=$(get "$file" '$server.project_id')
+  project=$(get "$file" .manager.project); remote=$(get "$file" .push.remote); branch=$(get "$file" .push.branch)
+  [ -d "$repo" ] || die "$file: its repo $repo is not a directory"
+  if [ -z "$id" ] || ! server=$(base "$url"); then die "$file: it names no server and project, so nothing can order work"; fi
+  project=${project:-.}; remote=${remote:-origin}
+  [ -n "$branch" ] || branch=$(git -C "$repo" symbolic-ref --short "refs/remotes/$remote/HEAD" 2>/dev/null | sed "s|^$remote/||")
+  [ -n "$branch" ] || branch=$(git -C "$repo" symbolic-ref --short HEAD) || die "$repo is on no branch; name one as push.branch in $file"
+  mkdir -p "$dir/logs"
+  # This machine's name to the order book: two machines on one project must differ.
+  [ -s "$state/name" ] || { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | cut -c1-8 | sed "s/^/$(machine)-/" > "$state/name"
+  settings "$repo" "$project" "$id" "$remote" "$branch" > "$dir/factory.json" || die "$file: its plant's settings were not written"
+  local orders="ws${server#http}/socket/websocket?vsn=2.0.0"
+  export LINEHAND_BIN="$here/bin/linehand" CMS_STEP_LOGS="$dir/logs"
+  # A Rust app's recipes write their evidence with the core plugin's programs, and its agents need cargo.
+  [ -f "$repo/$project/Cargo.toml" ] && export CODEMYSPEC_PLUGIN="$here/plugin" PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+  rm -f "$dir/factory.db.port"
+  # 7200: how long a step may be silent. One open order, and one agent a role: a role keeps one conversation.
+  "$here/bin/harness" serve "$dir/factory.json" --db "$dir/factory.db" --port 0 --timeout 7200 --name "$(cat "$state/name")" \
+    --orders "$orders" --topic "plant:$id" --open 1 --state-dir "$state" --auth-header x-cms-token &
+  local serve=$!
+  while [ ! -s "$dir/factory.db.port" ] && kill -0 $serve 2>/dev/null && [ $tries -lt 30 ]; do sleep 1; tries=$((tries + 1)); done
+  [ -s "$dir/factory.db.port" ] || { echo "workflow: the plant for $repo did not start" >&2; kill 0; }
+  "$here/bin/harness" work --url "http://127.0.0.1:$(cat "$dir/factory.db.port")" --name loop --server "$orders" --state-dir "$state" \
+    --free product_manager=1 --free architect=1 --free designer=1 --free coder=1 --free manager=1 --free support=1 &
+  local work=$!
+  echo "workflow: $repo is served on port $(cat "$dir/factory.db.port")"
+  # $$ is the service itself, here too.
+  while kill -0 $serve 2>/dev/null && kill -0 $work 2>/dev/null && kill -0 $$ 2>/dev/null; do sleep 2; done
+  kill 0
+}
+
+machine() { case "$(uname -s)" in Darwin) echo mac ;; *) uname -s | tr 'A-Z' 'a-z' ;; esac; }
+
+# macOS has shlock; elsewhere the pid file is made if absent, and taken over from a process that has gone.
+lock() {
+  if [ -x /usr/bin/shlock ]; then /usr/bin/shlock -f "$state/pid" -p $$; return; fi
+  (set -C; echo $$ > "$state/pid") 2>/dev/null && return 0
+  kill -0 "$(cat "$state/pid" 2>/dev/null)" 2>/dev/null && return 1
+  echo $$ > "$state/pid"
+}
+
+start() {
+  local file i found tool
+  for tool in git just jq claude; do command -v $tool >/dev/null || echo "workflow: $tool is not on the PATH; agents need it" >&2; done
+  mkdir -p "$state"; chmod 700 "$state"
+  # One service at a time: two plants on one project would share its record.
+  if ! lock; then die "it is already running, as process $(cat "$state/pid")"; fi
+  files=(); pids=()
+  stop() { trap - EXIT; for pid in ${pids[@]+"${pids[@]}"}; do kill -- "-$pid" 2>/dev/null; done; rm -f "$state/pid"; exit 0; }
+  trap stop TERM INT EXIT
+  # Each plant in a process group of its own.
+  set -m
+  # A project added while it runs is picked up, and a plant that ended is started again.
+  while true; do
+    while IFS= read -r file; do
+      found=""
+      for i in ${files[@]+"${!files[@]}"}; do [ "${files[$i]}" = "$file" ] && found=$i; done
+      [ -n "$found" ] && kill -0 "${pids[$found]}" 2>/dev/null && continue
+      [ -n "$found" ] || { found=${#files[@]}; files[$found]=$file; }
+      plant "$file" </dev/null &
+      pids[$found]=$!
+    done < <(configs)
+    sleep 10 & wait $!
+  done
+}
+
+case "${1:-}" in
+  # 3.x had both: init for the first project, add for the next.
+  init|add) shift; init "$@" ;;
+  sign-in) shift; sign_in "$@" ;;
+  start) start ;;
+  projects) configs | while IFS= read -r file; do echo "$(get "$file" .manager.repo)  $(get "$file" '$server.project_id')  $file"; done ;;
+  version) echo "workflow $(cat "$here/VERSION")" ;;
+  *) die "usage: workflow init [--repo <path>] --server <url> --project <id> [--name <name>] | sign-in [<url>] | start | projects | version" ;;
+esac

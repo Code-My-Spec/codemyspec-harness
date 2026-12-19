@@ -1,0 +1,20 @@
+# config/test.exs: the app as the browser tests run it (bin/journeys sets JOURNEYS). A real pool on a database of
+# its own, since a browser shares no transaction with a test; and a server on the port it is given.
+if System.get_env("JOURNEYS") do
+  config :my_app, MyApp.Repo,
+    database: System.fetch_env!("JOURNEYS_DATABASE"),
+    pool: DBConnection.ConnectionPool,
+    pool_size: 10
+
+  port = String.to_integer(System.fetch_env!("PORT"))
+
+  # The browser comes from 127.0.0.1:<port>; the live socket refuses any other origin than the endpoint's url.
+  config :my_app, MyAppWeb.Endpoint,
+    http: [ip: {127, 0, 0, 1}, port: port],
+    url: [host: "127.0.0.1", port: port],
+    server: true
+end
+
+# Outside that block: `mix test` runs no server (`server: false` on the endpoint), and `config :my_app, :sql_sandbox, true`
+# stays. The sandbox plug is read at compile time and the browser tests share the build; it does nothing to a
+# request that names no sandbox.
