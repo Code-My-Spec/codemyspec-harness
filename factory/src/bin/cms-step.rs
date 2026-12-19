@@ -699,8 +699,9 @@ fn agent(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, session: 
 }
 
 fn agent_once(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, session: Option<&Path>, role: &str) -> Result<Value, String> {
-    // LINEHAND_BIN names the runner; ALLOY_BIN is the older name for the same thing.
-    let linehand = std::env::var("LINEHAND_BIN").or_else(|_| std::env::var("ALLOY_BIN")).unwrap_or_else(|_| "linehand".into());
+    // The agent runs in this process, through the linehand crate. LINEHAND_BIN (or ALLOY_BIN, its older name) runs
+    // a `linehand` program instead: a stand-in for a test, or another build of the runner.
+    let bin = std::env::var("LINEHAND_BIN").or_else(|_| std::env::var("ALLOY_BIN")).ok();
     // linehand reads the brief from a folder, by the step's name.
     let dir = std::env::temp_dir().join(format!("cms-step-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -732,17 +733,9 @@ fn agent_once(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, sess
         Some(file) => Box::new(file),
         None => Box::new(std::io::stderr()),
     };
-    let mut command = Command::new(&linehand);
-    // 200 turns: 25 ran out before a coder changed a line.
-    command.args(["step", "--prompts", &dir.to_string_lossy(), "--cwd", cwd, "--max-turns", "200", "--unrestricted", "--tools", tools]);
-    if let Some(file) = session {
-        command.arg("--session").arg(file);
-    }
     // The step may name its model; otherwise linehand's own.
-    let model = serde_json::from_str::<Value>(input).ok().and_then(|work| work["step"]["model"].as_str().map(str::to_string)).unwrap_or_default();
-    if !model.is_empty() {
-        command.args(["--model", &model]);
-    }
+    let model = serde_json::from_str::<Value>(input).ok().and_then(|work| work["step"]["model"].as_str().map(str::to_string)).filter(|model| !model.is_empty());
+    let mut mcp: Option<(String, String)> = None;
     // A signed-in plant's agents have the server's own tools, as the plant: the harness gives the address and a
     // fresh token in the environment, and the file names them only as variables, so no token is written down.
     let allowed = cms_line::role_tools(role);
@@ -756,7 +749,38 @@ fn agent_once(input: &str, brief: &str, step: &str, tools: &str, cwd: &str, sess
         let url = format!("${{FACTORY_SERVER}}{}", flag("--mcp").unwrap_or_else(|| "/mcp/harness".into()));
         let config = dir.join("mcp.json");
         std::fs::write(&config, json!({ "mcpServers": { "codemyspec": { "url": url, "headers": headers } } }).to_string()).map_err(|e| e.to_string())?;
-        command.arg("--mcp-config").arg(config).arg("--mcp-tools").arg(allowed.join(","));
+        mcp = Some((config.to_string_lossy().into_owned(), allowed.join(",")));
+    }
+    let Some(linehand) = bin else {
+        let how = linehand::step::Step {
+            prompts: dir.to_string_lossy().into_owned(),
+            cwd: Some(cwd.to_string()),
+            model,
+            // 200 turns: 25 ran out before a coder changed a line.
+            max_turns: 200,
+            unrestricted: true,
+            tools: tools.to_string(),
+            session: session.map(|file| file.to_string_lossy().into_owned()),
+            mcp_config: mcp.as_ref().map(|(config, _)| config.clone()),
+            mcp_tools: mcp.map(|(_, only)| only),
+            ..Default::default()
+        };
+        let mut to = to;
+        let out = serde_json::from_str::<Value>(input).map_err(|e| format!("the work is not JSON: {e}")).and_then(|work| linehand::step::step(&how, &work, &mut to));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = log.map(|path| format!(" (its log: {})", path.display())).unwrap_or_default();
+        return out.map_err(|why| format!("linehand: {}{kept}", hide_secrets(&why)));
+    };
+    let mut command = Command::new(&linehand);
+    command.args(["step", "--prompts", &dir.to_string_lossy(), "--cwd", cwd, "--max-turns", "200", "--unrestricted", "--tools", tools]);
+    if let Some(file) = session {
+        command.arg("--session").arg(file);
+    }
+    if let Some(model) = &model {
+        command.args(["--model", model]);
+    }
+    if let Some((config, only)) = &mcp {
+        command.arg("--mcp-config").arg(config).arg("--mcp-tools").arg(only);
     }
     let mut child = command
         .stdin(Stdio::piped())

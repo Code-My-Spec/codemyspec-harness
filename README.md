@@ -40,11 +40,11 @@ cargo build
 cargo test
 ```
 
-The engine is fetched from its public git repository at the revision `Cargo.lock` names. The tests stand in a shell script for the agent runner and need `git`, `just` and `curl` on the PATH. They need no server and no model.
+The engine and the agent runner are fetched from their public git repositories at the revisions `Cargo.lock` names. Most tests stand in a shell script for the agent runner or for `claude`, and need `git`, `just` and `curl` on the PATH. They need no server and no model.
 
 ## What it still needs
 
-- **An agent runner.** Agent steps run `linehand step` (or whatever `LINEHAND_BIN` names; `ALLOY_BIN` is still read as a fallback) with `--prompts <dir> --cwd <dir> --max-turns <n> --unrestricted --tools <list>`, and optionally `--session`, `--model`, `--mcp-config` and `--mcp-tools`. It is given the work as JSON on standard input and must print `{"verdict", "note"}` as JSON. The runner is [linehand](https://github.com/Code-My-Spec/linehand) (MIT OR Apache-2.0), a Rust port of Alloy by Chris O'Halloran. It is a separate repository and is not included here. Any runner that keeps that contract will do.
+- **Claude, for the agents.** Agent steps run in the step executor's own process, through the [linehand](https://github.com/Code-My-Spec/linehand) crate (MIT OR Apache-2.0), a Rust port of Alloy by Chris O'Halloran. linehand drives the `claude` command you are signed in to. To run another runner, set `LINEHAND_BIN` (or `ALLOY_BIN`, its older name) to a program. The executor runs it as `<program> step --prompts <dir> --cwd <dir> --max-turns <n> --unrestricted --tools <list>`, optionally with `--session`, `--model`, `--mcp-config` and `--mcp-tools`. It gives the program the work as JSON on standard input, and the program must print `{"verdict", "note"}` as JSON.
 - **The CodeMySpec server, optionally, for a signed-in plant.** It is used only when `FACTORY_SERVER` and `FACTORY_TOKEN` are set. With both set, the executor asks the server for a clone token (`/api/repo/clone_token`), sends it evidence (`/api/evidence`), and gives agents the server's MCP tools (`/mcp/harness`). The briefs name those tools (`ask_questions`, `create_queue_entry`, the issue tools). Without the two variables none of that is called, but the product manager's and manager's briefs assume the tools are there.
 - **The engine's harness.** `harness serve` and `harness work` come from the [factory](https://github.com/Code-My-Spec/factory) repository.
 - **Two Elixir libraries the Phoenix and Ash briefs name.** `client_utils` ([Code-My-Spec/client_utils](https://github.com/Code-My-Spec/client_utils), Apache-2.0) and the `mix cms_gen.*` generators ([Code-My-Spec/code_my_spec_generators](https://github.com/Code-My-Spec/code_my_spec_generators), MIT). Both are open source.
@@ -54,7 +54,6 @@ Agents are run with `--unrestricted`: they may run any command in the work's cop
 
 ## What is not included
 
-- The agent runner. It is open at [Code-My-Spec/linehand](https://github.com/Code-My-Spec/linehand).
 - The CodeMySpec server: the order book, the interview questions, the issue tracker, evidence storage and sign-in.
 - The hosting plugin (deploys, backups and secrets on CodeMySpec's servers). The Dioxus scaffold keeps its `Dockerfile`, `bin/server` and `bin/migrate`, but has no deploy config or workflows.
 - Git history. This repository starts fresh.

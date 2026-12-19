@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds codemyspec-darwin-arm64.tar.gz for the Homebrew package into package/out. Publishes nothing.
-# usage: package/build <version>; FACTORY and LINEHAND name the two other checkouts.
+# usage: package/build <version>; FACTORY names the engine's checkout.
 # TARGET=x86_64-unknown-linux-musl (or aarch64-) builds codemyspec-linux-<arch>.tar.gz instead, with
 # cargo-zigbuild; its programs are static, and are not run here.
 set -euo pipefail
@@ -8,7 +8,6 @@ version=${1:?usage: package/build <version>}
 line=$(cd "$(dirname "$0")/.." && pwd)
 github=$(cd "$line/../.." && pwd)
 factory=${FACTORY:-$github/factory}
-linehand=${LINEHAND:-$github/linehand}
 out="$line/package/out"
 target=${TARGET:-}
 case "$target" in
@@ -26,16 +25,16 @@ sep=$'\x1f'
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home${sep}--remap-path-prefix=$github=/src${sep}--remap-path-prefix=$cargo_home=/cargo${sep}--remap-path-prefix=$(rustc --print sysroot)=/rust"
 export CARGO_TARGET_DIR="$line/package/out/target"
 if [ -z "$target" ]; then
-  for at in "$factory" "$linehand" "$line"; do (cd "$at" && cargo build --release --locked --workspace); done
+  for at in "$factory" "$line"; do (cd "$at" && cargo build --release --locked --workspace); done
 else
   export CARGO_ENCODED_RUSTFLAGS="$CARGO_ENCODED_RUSTFLAGS${sep}-Cstrip=symbols"
-  for at in "$factory" "$linehand" "$line"; do (cd "$at" && cargo zigbuild --release --locked --workspace --target "$target"); done
+  for at in "$factory" "$line"; do (cd "$at" && cargo zigbuild --release --locked --workspace --target "$target"); done
 fi
-cp "$built/"{harness,linehand,cms-step} "$app/bin/"
+cp "$built/"{harness,cms-step} "$app/bin/"
 cp "$line/package/workflow" "$app/bin/"
 if [ -z "$target" ]; then
-  strip -x "$app/bin/"{harness,linehand,cms-step}
-  codesign --force --sign - "$app/bin/"{harness,linehand,cms-step}
+  strip -x "$app/bin/"{harness,cms-step}
+  codesign --force --sign - "$app/bin/"{harness,cms-step}
 fi
 
 # Links are followed: the package holds real files.

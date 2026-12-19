@@ -9,5 +9,6 @@ publish = false
 # CodeMySpec's own line, and its journeys against the factory engine.
 [dependencies]
 factory = { git = "https://github.com/Code-My-Spec/factory", features = ["json"] }
+linehand = { git = "https://github.com/Code-My-Spec/linehand" }
 serde_json = "1"
 serde_yaml = "0.9.34"

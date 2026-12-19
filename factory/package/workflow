@@ -94,7 +94,7 @@ plant() {
   [ -s "$state/name" ] || { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | cut -c1-8 | sed "s/^/$(machine)-/" > "$state/name"
   settings "$repo" "$project" "$id" "$remote" "$branch" > "$dir/factory.json" || die "$file: its plant's settings were not written"
   local orders="ws${server#http}/socket/websocket?vsn=2.0.0"
-  export LINEHAND_BIN="$here/bin/linehand" CMS_STEP_LOGS="$dir/logs"
+  export CMS_STEP_LOGS="$dir/logs"
   # A Rust app's recipes write their evidence with the core plugin's programs, and its agents need cargo.
   [ -f "$repo/$project/Cargo.toml" ] && export CODEMYSPEC_PLUGIN="$here/plugin" PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
   rm -f "$dir/factory.db.port"

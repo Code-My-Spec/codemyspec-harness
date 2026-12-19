@@ -322,3 +322,36 @@ fn a_story_with_no_title_is_refused_by_the_merge_step() {
     assert!(said["note"].as_str().unwrap().contains("needs a `title:`"), "{said}");
     assert!(!app.join(".code_my_spec/stories/pay.yml").exists());
 }
+
+#[test]
+fn with_no_runner_named_the_agent_runs_in_this_process() {
+    let tmp = std::env::temp_dir().join(format!("cms-step-linked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (app, logs, fake) = (tmp.join("app"), tmp.join("logs"), tmp.join("claude"));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    run(&app, "git", &["init", "-q", "-b", "main"]);
+    // Claude's stand-in: one answer, the verdict.
+    std::fs::write(&fake, "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"structured_output\":{\"stop_reason\":\"tool_use\",\"text\":\"\",\"tool_calls\":[{\"call_id\":\"c1\",\"name\":\"verdict\",\"arguments\":{\"verdict\":\"done\",\"note\":\"wrote it\"}}]}}'\n").unwrap();
+    run(&tmp, "chmod", &["+x", "claude"]);
+    let work = json!({"step": {"name": "work", "actor": "coder"}, "traveler": {"kind": "story", "key": "pay", "station": "build", "version": 1, "note": "cards only", "evidence": []}});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cms-step"))
+        .args(["--repo", app.to_str().unwrap(), "--prompts", concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"), "--ci", "none"])
+        .env_remove("LINEHAND_BIN")
+        .env_remove("ALLOY_BIN")
+        .env_remove("FACTORY_SERVER")
+        .env_remove("FACTORY_TOKEN")
+        .env("LINEHAND_CLAUDE_BIN", &fake)
+        .env("CMS_STEP_LOGS", &logs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(work.to_string().as_bytes()).unwrap();
+    let said: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(said["verdict"], "done", "{said}");
+    assert_eq!(said["note"], "wrote it", "{said}");
+    // What the agent did is in the step's log, as it is when a program runs it.
+    assert!(std::fs::read_to_string(only_log(&logs)).unwrap().starts_with("verdict "));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
