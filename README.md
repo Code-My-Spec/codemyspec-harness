@@ -34,7 +34,7 @@ What the executor enforces rather than asks for is the part worth reading:
 
 ## Adding a stack
 
-`skills/stack-plugin-builder` is a Claude skill for adding a language or framework as a plugin. `SKILL.md` is the order of work, `reference.md` is the recipe contract the step executor calls (`copy-setup`, `run`, `certify`, `demo`, `copy-teardown`), and `check.sh plugins/<name>` checks a plugin folder for its files and recipes.
+The `stack-plugin-builder` skill walks an agent through adding a language or framework as a plugin, with the recipe contract the step executor calls. It lives in the Foreman plugin: [Code-My-Spec/plugins, `plugins/foreman/skills/stack-plugin-builder`](https://github.com/Code-My-Spec/plugins/tree/main/plugins/foreman/skills/stack-plugin-builder).
 
 ## Build and test
 
