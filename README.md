@@ -32,6 +32,10 @@ What the executor enforces rather than asks for is the part worth reading:
 - A step that judges or sorts leaves the checkout as it found it.
 - A journey's demo that shows no picture or recording is not a demo.
 
+## Adding a stack
+
+`skills/stack-plugin-builder` is a Claude skill for adding a language or framework as a plugin. `SKILL.md` is the order of work, `reference.md` is the recipe contract the step executor calls (`copy-setup`, `run`, `certify`, `demo`, `copy-teardown`), and `check.sh plugins/<name>` checks a plugin folder for its files and recipes.
+
 ## Build and test
 
 ```sh
