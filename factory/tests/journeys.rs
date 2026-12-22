@@ -15,15 +15,9 @@ struct World {
     has_ci: bool,
     /// Whether the manager, at hold, messages support and leaves its step unfinished.
     taps_out: bool,
-    /// The stories each journey is made of.
-    made_of: BTreeMap<&'static str, Vec<&'static str>>,
 }
 
 impl Hooks for World {
-    fn parts(&self, t: &Traveler) -> Vec<(String, String)> {
-        self.made_of.get(t.key.as_str()).into_iter().flatten().map(|key| ("story".to_string(), key.to_string())).collect()
-    }
-
     fn perform(&mut self, step: &Step, t: &Traveler) -> Vec<Evidence> {
         self.did.push(format!("{}/{}", t.key, step.name));
         let verdict = self.say.get_mut(step.name.as_str()).filter(|v| !v.is_empty()).map(|v| v.remove(0)).unwrap_or(DONE);
@@ -66,7 +60,7 @@ fn specs_and_bugs_wait_in_stock_while_their_lines_are_busy_and_are_taken_in_the_
     }
     // No builder is free: every interview is still specified, one after another, and rests in stock.
     while !work(&mut f, "loop", &[("seat", 1), ("product_manager", 1)], &mut world).is_empty() {}
-    f.pull("loop", &[], &world);
+    f.pull("loop", &[]);
     for key in ["one", "two", "three"] {
         assert_eq!(at(&f, key), ("specs".into(), State::Finished));
     }
@@ -74,29 +68,29 @@ fn specs_and_bugs_wait_in_stock_while_their_lines_are_busy_and_are_taken_in_the_
     f.place("issue", "flake", "incoming").unwrap();
     while !work(&mut f, "loop", &[("product_manager", 1)], &mut world).is_empty() {}
     f.reorder(&["three", "one", "two"]);
-    f.pull("loop", &[], &world);
+    f.pull("loop", &[]);
     assert_eq!(at(&f, "flake"), ("triaged".into(), State::Finished));
-    let built: Vec<String> = f.pull("loop", &[("coder", 9)], &world).into_iter().map(|(key, _)| key).collect();
+    let built: Vec<String> = f.pull("loop", &[("coder", 9)]).into_iter().map(|(key, _)| key).collect();
     assert_eq!(built, ["three", "one", "two", "flake"]);
 }
 
 #[test]
-fn a_kit_said_late_still_keeps_a_spec_from_being_built() {
+fn a_spec_stays_in_stock_until_its_kit_is_full() {
     let mut f = Factory::new(line()).unwrap();
     let mut world = World::default();
     for key in ["colonial", "feudal"] {
         f.place("interview", key, "agreed").unwrap();
     }
     while !work(&mut f, "loop", &[("product_manager", 1)], &mut world).is_empty() {}
-    f.pull("loop", &[], &world);
+    f.pull("loop", &[]);
     assert_eq!(at(&f, "colonial"), ("specs".into(), State::Finished));
-    // In stock already, and first in it: the next one is taken instead, until what it needs has landed.
+    // First in stock, and the next one is taken instead, until what it needs has landed.
     f.record("colonial", None, vec![Evidence::new(NEEDS, DONE).pointer("feudal")]).unwrap();
-    let built = |f: &mut Factory, world: &World| f.pull("loop", &[("coder", 1)], world).into_iter().map(|(key, _)| key).collect::<Vec<_>>();
-    assert_eq!(built(&mut f, &world), ["feudal"]);
-    assert!(built(&mut f, &world).is_empty());
+    let built = |f: &mut Factory| f.pull("loop", &[("coder", 1)]).into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+    assert_eq!(built(&mut f), ["feudal"]);
+    assert!(built(&mut f).is_empty());
     f.record("feudal", None, vec![Evidence::new("landed", DONE)]).unwrap();
-    assert_eq!(built(&mut f, &world), ["colonial"]);
+    assert_eq!(built(&mut f), ["colonial"]);
 }
 
 #[test]
@@ -108,7 +102,7 @@ fn as_many_works_are_built_at_once_as_there_are_production_lines() {
     }
     // Four production lines, however many coders come: the fifth waits in stock.
     let many: &[(&str, usize)] = &[("coder", 9), ("ci", 9)];
-    assert_eq!(f.pull("loop", many, &world).len(), 4);
+    assert_eq!(f.pull("loop", many).len(), 4);
     assert_eq!(at(&f, "e"), ("specs".into(), State::Finished));
 
     // Merged, a work is off its line: what waits on CI holds up no build.
@@ -306,17 +300,11 @@ fn a_story_is_specified_planned_and_built_each_landing_on_its_own() {
 }
 
 #[test]
-fn a_journey_waits_for_its_stories_and_for_its_owner() {
+fn a_journey_waits_for_its_owner() {
     let mut f = Factory::new(line()).unwrap();
-    let mut world = World { made_of: BTreeMap::from([("j", vec!["s1", "s2"])]), ..World::default() };
+    let mut world = World::default();
     f.place("journey", "j", "build").unwrap();
-
-    // Its stories are issued from it and built first; the journey is not touched until both have landed.
-    work(&mut f, "loop", EVERYONE, &mut world);
-    assert!(steps(&world, "j").is_empty());
-    assert_eq!((at(&f, "s1").0.as_str(), at(&f, "s2").0.as_str()), ("specify", "specify"));
     settle(&mut f, &mut world);
-    assert!(f.get("s1").unwrap().has("landed") && f.get("s2").unwrap().has("landed"));
 
     // Built and demoed, it is left on its owner: no one holds it and no worker is spent waiting.
     assert_eq!(steps(&world, "j").last().map(String::as_str), Some("approve"));
@@ -922,7 +910,7 @@ fn a_journey_waits_for_the_ones_it_names_and_one_that_cannot_be_used_is_asked_fo
     let mut f = plant.build();
     assert!(plant.told("specify", 2).0.starts_with("The journey in your note cannot be used: its `slug` must be `crm`."), "{}", plant.told("specify", 2).0);
     assert_eq!(f.get(KEY).unwrap().needs(), ["iron"]);
-    assert_eq!(at(&f, KEY), ("specified".into(), State::Finished));
+    assert_eq!(at(&f, KEY), ("specs".into(), State::Finished));
     assert!(noted(f.get(KEY).unwrap(), "specify").contains("once these have landed: iron."));
     // Iron lands, and it is built, with the journey in git as it was handed in, without its fence.
     f.place("interview", "iron", "landed").unwrap();

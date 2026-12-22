@@ -3,7 +3,6 @@
     "interviews",
     "incoming",
     "agreed",
-    "specified",
     "triaged",
     "specs",
     "merged",
@@ -26,8 +25,7 @@
       "stations": [
         {
           "name": "triage",
-          "worker": "product_manager",
-          "buffer": "all"
+          "worker": "product_manager"
         },
         {
           "name": "specify",
@@ -691,12 +689,7 @@
         },
         {
           "at": "build",
-          "run": "journey",
-          "demands": [
-            {
-              "parts": "landed"
-            }
-          ]
+          "run": "journey"
         },
         {
           "at": "merged"
@@ -922,15 +915,7 @@
           }
         },
         {
-          "at": "specified"
-        },
-        {
-          "at": "specs",
-          "demands": [
-            {
-              "kit": "landed"
-            }
-          ]
+          "at": "specs"
         },
         {
           "at": "build",
@@ -939,11 +924,7 @@
             "back": "interviews",
             "done": "merged"
           },
-          "demands": [
-            {
-              "kit": "landed"
-            }
-          ]
+          "kit": "landed"
         },
         {
           "at": "triaged"
