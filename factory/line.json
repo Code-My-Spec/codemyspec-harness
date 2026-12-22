@@ -3,6 +3,7 @@
     "interviews",
     "incoming",
     "agreed",
+    "specified",
     "triaged",
     "specs",
     "merged",
@@ -495,14 +496,6 @@
       "name": "draft",
       "steps": [
         {
-          "name": "copy",
-          "actor": "copy"
-        },
-        {
-          "name": "kit",
-          "actor": "kit"
-        },
-        {
           "name": "specify",
           "actor": "product_manager"
         }
@@ -929,7 +922,15 @@
           }
         },
         {
-          "at": "specs"
+          "at": "specified"
+        },
+        {
+          "at": "specs",
+          "demands": [
+            {
+              "kit": "landed"
+            }
+          ]
         },
         {
           "at": "build",
@@ -937,7 +938,12 @@
           "on": {
             "back": "interviews",
             "done": "merged"
-          }
+          },
+          "demands": [
+            {
+              "kit": "landed"
+            }
+          ]
         },
         {
           "at": "triaged"

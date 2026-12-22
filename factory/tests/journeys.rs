@@ -81,6 +81,25 @@ fn specs_and_bugs_wait_in_stock_while_their_lines_are_busy_and_are_taken_in_the_
 }
 
 #[test]
+fn a_kit_said_late_still_keeps_a_spec_from_being_built() {
+    let mut f = Factory::new(line()).unwrap();
+    let mut world = World::default();
+    for key in ["colonial", "feudal"] {
+        f.place("interview", key, "agreed").unwrap();
+    }
+    while !work(&mut f, "loop", &[("product_manager", 1)], &mut world).is_empty() {}
+    f.pull("loop", &[], &world);
+    assert_eq!(at(&f, "colonial"), ("specs".into(), State::Finished));
+    // In stock already, and first in it: the next one is taken instead, until what it needs has landed.
+    f.record("colonial", None, vec![Evidence::new(NEEDS, DONE).pointer("feudal")]).unwrap();
+    let built = |f: &mut Factory, world: &World| f.pull("loop", &[("coder", 1)], world).into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+    assert_eq!(built(&mut f, &world), ["feudal"]);
+    assert!(built(&mut f, &world).is_empty());
+    f.record("feudal", None, vec![Evidence::new("landed", DONE)]).unwrap();
+    assert_eq!(built(&mut f, &world), ["colonial"]);
+}
+
+#[test]
 fn as_many_works_are_built_at_once_as_there_are_production_lines() {
     let mut f = Factory::new(line()).unwrap();
     let mut world = World { has_ci: true, ..World::default() };
@@ -383,7 +402,7 @@ fn on_the_flow_line_one_work_goes_through_spec_kit_s_steps_and_its_tests_are_run
     // tests, tasks, implement. Tests that fail when run send it back to implement, and nowhere earlier.
     assert_eq!(
         steps(&world, "i"),
-        ["interview", "copy", "kit", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "implement", "run", "certify", "demo", "promote", "ci"]
+        ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "implement", "run", "certify", "demo", "promote", "ci"]
     );
     f.record("i", None, vec![Evidence::new("ci", DONE)]).unwrap();
     settle(&mut f, &mut world);
@@ -460,11 +479,11 @@ stage() {{ mkdir -p test/journeys; printf '{1}: stage %s - it\n%s\n' "$1" "$2" >
 if [ -f "$turns/$step.$n" ]; then . "$turns/$step.$n"; else case $step in
   plan) echo plan > .code_my_spec/plan.md ;;
   tasks) echo tasks > .code_my_spec/tasks.md ;;
-  specify) mkdir -p .code_my_spec/journeys; printf 'slug: {1}\ntitle: A studio CRM\nafter: []\nstages:\n  - id: a\n    name: adds\n    done_when: the contact is listed\n  - id: b\n    name: finds\n    done_when: the contact is found\n' > .code_my_spec/journeys/{1}.yml ;;
+  specify) note='slug: {1}\ntitle: A studio CRM\nafter: []\nstages:\n  - id: a\n    name: adds\n    done_when: the contact is listed\n  - id: b\n    name: finds\n    done_when: the contact is found' ;;
   tests) stage 1 "needs built/1"; stage 2 "needs built/2" ;;
   implement) mkdir -p built; touch built/1 built/2; echo built >> lib.txt ;;
 esac; fi
-git add -A && git commit -q -m "$step $n" --allow-empty
+if [ "$step" != specify ]; then git add -A && git commit -q -m "$step $n" --allow-empty; fi
 printf '{{"verdict": "%s", "note": "%s"}}' "$verdict" "$note"
 "#,
                 tmp.display(),
@@ -500,11 +519,12 @@ printf '{{"verdict": "%s", "note": "%s"}}' "$verdict" "$note"
             if let Some(seat) = f.get(KEY).and_then(|t| t.evidence.last()).filter(|e| e.name == "seat").cloned() {
                 self.did.pop();
                 assert!(seat.note.contains("Keep track of who we talk to"), "{}", seat.note);
-                // Sent back by the product manager, the seat is told what to ask the person, and by then the work has its copy.
+                // Sent back by the product manager, the seat is told what to ask the person. The work has no copy yet, whoever holds it.
                 match self.did.iter().any(|step| step == "specify") {
-                    true => assert!(seat.note.contains("The specify step ended `unclear`:\n\nask who may see a contact") && seat.note.contains("commit with git"), "{}", seat.note),
-                    false => assert!(seat.note.contains("change nothing in it") && !f.get(KEY).unwrap().evidence.iter().any(|e| e.name == "copy"), "{}", seat.note),
+                    true => assert!(seat.note.contains("The specify step ended `unclear`:\n\nask who may see a contact"), "{}", seat.note),
+                    false => assert!(!seat.note.contains("The specify step ended"), "{}", seat.note),
                 }
+                assert!(seat.note.contains("change nothing in it") && !f.get(KEY).unwrap().evidence.iter().any(|e| e.name == "copy"), "{}", seat.note);
                 f.record(KEY, None, vec![Evidence::new("handed", DONE).note("agreed")]).unwrap();
                 continue;
             }
@@ -558,7 +578,7 @@ fn noted(t: &Traveler, name: &str) -> String {
     t.evidence.iter().rev().find(|e| e.name == name).map(|e| e.note.clone()).unwrap_or_default()
 }
 
-const SOUND: [&str; 17] = ["interview", "copy", "kit", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "certify", "demo", "promote", "ci"];
+const SOUND: [&str; 15] = ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "certify", "demo", "promote", "ci"];
 
 #[test]
 fn every_agent_step_of_the_flow_line_has_its_brief() {
@@ -604,19 +624,21 @@ fn an_interview_is_drafted_in_the_product_managers_place_and_made_in_a_coders() 
     for _ in 0..8 {
         work(&mut f, "loop", &[("seat", 1), ("product_manager", 1)], &mut plant);
     }
-    // Drafted, it rests in stock with its journey on its branch until a coder is free: the product manager is done with it.
-    assert_eq!(plant.steps(), ["interview", "interview", "copy", "kit", "specify"]);
+    // Drafted, it rests in stock with its journey on the traveler until a coder is free: nothing of it is in git, and
+    // the product manager is done with it.
+    assert_eq!(plant.steps(), ["interview", "interview", "specify"]);
     assert_eq!(at(&f, KEY), ("specs".into(), State::Finished));
     assert_eq!(verdicts(f.get(KEY).unwrap(), "seat").len(), 1);
     assert!(plant.told("specify", 1).0.contains("What was agreed with the person:\n\nagreed"), "{}", plant.told("specify", 1).0);
-    let drafted = f.get(KEY).unwrap().evidence.iter().rev().find(|e| e.name == "copy" && !e.pointer.is_empty()).unwrap().pointer.clone();
+    let git = |args: &[&str]| String::from_utf8(std::process::Command::new("git").args(args).current_dir(plant.tmp.join("app")).output().unwrap().stdout).unwrap();
+    assert_eq!((git(&["branch", "--list"]).lines().count(), git(&["status", "--porcelain"])), (1, String::new()));
+    assert!(noted(f.get(KEY).unwrap(), "journey").starts_with("slug: crm\ntitle: A studio CRM\n"));
     for _ in 0..8 {
         work(&mut f, "loop", &[("coder", 1), ("ci", 1)], &mut plant);
     }
-    // It is made in the copy it was drafted in.
-    let t = f.get(KEY).unwrap();
-    assert_eq!(t.station, "landed");
-    assert!(t.evidence.iter().filter(|e| e.name == "copy" && !e.pointer.is_empty()).all(|e| e.pointer == drafted));
+    // The build brings it into git.
+    assert_eq!(f.get(KEY).unwrap().station, "landed");
+    assert!(plant.tmp.join("app/.code_my_spec/journeys/crm.yml").exists());
 }
 
 #[test]
@@ -656,7 +678,7 @@ fn a_test_that_breaks_of_itself_goes_back_to_the_tester_before_the_builder_sees_
     let f = plant.build();
     let t = f.get(KEY).unwrap();
 
-    assert_eq!(plant.steps()[..13], ["interview", "copy", "kit", "specify", "copy", "kit", "plan", "review", "tests", "tests", "tests", "tasks", "dispute"]);
+    assert_eq!(plant.steps()[..11], ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tests", "tests", "tasks", "dispute"]);
     assert_eq!(verdicts(t, "tests"), ["again", "again", "done"]);
     assert_eq!(t.station, "landed");
     // A run that left no stage's failure in its report did not run the tests: the tester is told, with its end.
@@ -720,7 +742,7 @@ fn a_dispute_the_tester_upholds_changes_the_test_and_the_builder_goes_on() {
     let f = plant.build();
     let t = f.get(KEY).unwrap();
 
-    assert_eq!(plant.steps()[10..], ["dispute", "implement", "dispute", "implement", "run", "certify", "demo", "promote", "ci"]);
+    assert_eq!(plant.steps()[8..], ["dispute", "implement", "dispute", "implement", "run", "certify", "demo", "promote", "ci"]);
     assert_eq!(verdicts(t, "implement"), ["disputed", "done"]);
     assert_eq!(verdicts(t, "ruling"), ["upheld"]);
     assert_eq!(t.station, "landed");
@@ -817,7 +839,7 @@ fn a_build_that_still_fails_after_three_fix_rounds_is_held_with_what_was_tried()
     let t = f.get(KEY).unwrap();
 
     // The build, three fix rounds, and then no fifth turn: the work is held.
-    assert_eq!(plant.steps()[11..], ["implement", "run", "implement", "run", "implement", "run", "implement", "run", "implement"]);
+    assert_eq!(plant.steps()[9..], ["implement", "run", "implement", "run", "implement", "run", "implement", "run", "implement"]);
     assert_eq!(verdicts(t, "implement"), ["done", "done", "done", "done", "spent"]);
     assert_eq!(t.station, HOLD);
     // Each fix round is told which stages fail and the first lines of each, not the run's output.
@@ -838,7 +860,7 @@ fn a_plan_that_leaves_out_what_was_asked_goes_back_to_the_planner_and_is_held_if
     plant.turn("review", 1, "verdict=failed; note='They said the first person gives their name; no form in the plan asks for it'");
     let f = plant.build();
     let t = f.get(KEY).unwrap();
-    assert_eq!(plant.steps()[6..10], ["plan", "review", "plan", "review"]);
+    assert_eq!(plant.steps()[4..8], ["plan", "review", "plan", "review"]);
     assert_eq!(verdicts(t, "review"), ["failed", "done"]);
     assert_eq!(t.station, "landed");
     // The planner is told what the check found, and the check is its own conversation.
@@ -883,6 +905,34 @@ fn a_work_red_in_ci_is_repaired_by_the_builder_who_made_it() {
     let (brief, session) = plant.told("implement", 2);
     assert!(brief.contains("The ci step ended `red`:\n\nPayTest: expected 200, got 500"), "{brief}");
     assert_eq!(session, plant.told("implement", 1).1);
+}
+
+#[test]
+fn a_journey_waits_for_the_ones_it_names_and_one_that_cannot_be_used_is_asked_for_again() {
+    let mut plant = Plant::new("kit-full");
+    let journey = |after: &str| format!("note='```yaml\\nslug: crm\\ntitle: A studio CRM\\nafter: [{after}]\\nstages:\\n  - id: a\\n    name: adds\\n    done_when: the contact is listed\\n  - id: b\\n    name: finds\\n    done_when: the contact is found\\n```'");
+    plant.turn("specify", 1, "note='I wrote the journey.'");
+    plant.turn("specify", 2, &journey("iron, bronze"));
+    // Bronze is on main already.
+    let app = plant.tmp.join("app");
+    std::fs::create_dir_all(app.join(".code_my_spec/journeys")).unwrap();
+    std::fs::write(app.join(".code_my_spec/journeys/bronze.yml"), "slug: bronze\n").unwrap();
+    assert!(std::process::Command::new("sh").args(["-ec", "git add -A && git commit -q -m bronze"]).current_dir(&app).status().unwrap().success());
+
+    let mut f = plant.build();
+    assert!(plant.told("specify", 2).0.starts_with("The journey in your note cannot be used: its `slug` must be `crm`."), "{}", plant.told("specify", 2).0);
+    assert_eq!(f.get(KEY).unwrap().needs(), ["iron"]);
+    assert_eq!(at(&f, KEY), ("specified".into(), State::Finished));
+    assert!(noted(f.get(KEY).unwrap(), "specify").contains("once these have landed: iron."));
+    // Iron lands, and it is built, with the journey in git as it was handed in, without its fence.
+    f.place("interview", "iron", "landed").unwrap();
+    f.record("iron", None, vec![Evidence::new("landed", DONE)]).unwrap();
+    for _ in 0..8 {
+        work(&mut f, "loop", MAKERS, &mut plant);
+    }
+    assert_eq!(f.get(KEY).unwrap().station, "landed");
+    let file = std::fs::read_to_string(app.join(".code_my_spec/journeys/crm.yml")).unwrap();
+    assert!(file.starts_with("slug: crm\n") && file.ends_with("done_when: the contact is found\n"), "{file}");
 }
 
 #[test]

@@ -68,6 +68,8 @@ fn step() -> Result<Value, String> {
     let line = cms_line::line();
     let station = text(&work["traveler"]["station"]);
     let workflow = workflow_of(&line, &work["traveler"]);
+    // Written before the work has a copy: what is written goes on the traveler.
+    let drafts = run_of(&line, &work["traveler"]).as_deref() == Some("draft");
     if name.is_empty() || key.is_empty() {
         return Err("the work names no step or no traveler".into());
     }
@@ -145,6 +147,15 @@ fn step() -> Result<Value, String> {
             if workflow == "story" && out.verdict == "done" && !parts::specified(&folder, &key) {
                 let note = format!("{key} is a stub on main: there is nothing to build until it is specified");
                 return Ok(json!({ "verdict": "refused", "note": note, "evidence": left("copy", &out) }));
+            }
+            // The journey the product manager wrote is on the traveler: here it comes into git, with the build.
+            if let Some(journey) = latest("journey").filter(|_| workflow == "interview" && out.verdict == "done") {
+                let (file, written) = (folder.join(format!(".code_my_spec/journeys/{key}.yml")), text(&journey["note"]));
+                if std::fs::read_to_string(&file).ok().as_deref() != Some(&written) {
+                    let dir = file.parent().unwrap_or(&folder);
+                    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, &written)).map_err(|e| format!("{}: {e}", file.display()))?;
+                    copy::commit_under(Path::new(&out.pointer), &dir.to_string_lossy(), "The journey, as agreed");
+                }
             }
             // A story's build starts latched: certify fails until each enforced scenario has its test.
             if workflow == "story" && out.verdict == "done" {
@@ -295,6 +306,49 @@ fn step() -> Result<Value, String> {
         // QA said the part is already met, and its test passes: there is nothing for the coder to build.
         "coder" if evidence.iter().rev().find(|e| e["name"] != "part").is_some_and(|e| e["name"] == "specify" && e["verdict"] == "done") && latest("part").is_some_and(|e| e["verdict"] == "met") => {
             Ok(json!({ "verdict": "done", "note": "already met: nothing to build" }))
+        }
+        // The journey is the answer itself: no copy, no branch and no check until there is something to build.
+        "product_manager" if drafts => {
+            let prompts = flag("--prompts").ok_or("--prompts <dir> is missing, and this step is an agent's")?;
+            let app = repo.join(&project);
+            let cwd = app.to_string_lossy().to_string();
+            let brief = format!("{prompts}/{workflow}/{name}.md");
+            let brief = std::fs::read_to_string(&brief).map_err(|e| format!("{brief}: {e}"))?;
+            // The app's own copy of the skill, or the line's for an app that has none yet.
+            let kits = flag("--kit").unwrap_or_default();
+            let skill = std::iter::once(app.clone()).chain(kits.split(',').map(Into::into)).map(|dir| dir.join(".claude/skills/specify")).find(|dir| dir.exists());
+            let main = copy::landing(repo).map(|(_, branch)| branch).unwrap_or_else(|| "main".into());
+            let asked = work["traveler"]["note"].as_str().unwrap_or_default();
+            let mut ask = format!(
+                "{brief}\n\nWhat was asked for, in the words of whoever asked:\n\n{asked}\n\n{}\n\nThe specify skill is at `{}`. The app is in `{cwd}`: read it there, and change nothing in it.",
+                message(&app, &key, &name, &main, &evidence, session(&actor).as_deref()),
+                skill.unwrap_or_default().display()
+            );
+            for _ in 0..2 {
+                let found = copy::dirty(&app);
+                let answer = agent(&input, &ask, &name, "read,bash", &cwd, session(&actor).as_deref(), &actor)?;
+                copy::left_as_found(&app, &found);
+                if answer["verdict"] != "done" {
+                    return Ok(answer);
+                }
+                let written = unfenced(&text(&answer["note"]));
+                match parts::journey(&written, &key) {
+                    Ok(after) => {
+                        // What is on main already is no longer needed of anyone.
+                        let needs: Vec<String> = after.into_iter().filter(|key| !app.join(format!(".code_my_spec/journeys/{key}.yml")).exists()).collect();
+                        let note = match needs.is_empty() {
+                            true => "The journey is written. It can be built at once.".to_string(),
+                            false => format!("The journey is written. It is built once these have landed: {}.", needs.join(", ")),
+                        };
+                        return Ok(json!({ "verdict": "done", "note": note, "evidence": [
+                            { "name": "journey", "verdict": "done", "note": written },
+                            { "name": factory::NEEDS, "verdict": "done", "pointer": needs.join(",") }
+                        ] }));
+                    }
+                    Err(why) => ask = format!("The journey in your note cannot be used: {why}. Put it right, and call `verdict` with `done` again, your note the whole file and nothing else."),
+                }
+            }
+            Ok(json!({ "verdict": "error", "note": format!("The product manager's journey could not be used, twice.\n\n{ask}") }))
         }
         // The builder disputes a test: the tester corrects it or refuses, and the work goes back to the builder.
         "tester" if name == "dispute" => {
@@ -556,8 +610,15 @@ fn tests_only(root: &Path, before: &str, theirs: &[String], is_theirs: &dyn Fn(&
     }
 }
 
-/// The workflow a traveler is worked under where it is.
-fn workflow_of(line: &factory::Config, traveler: &Value) -> String {
+/// A file given as an answer, without the fence an agent may put round it.
+fn unfenced(said: &str) -> String {
+    let said = said.trim();
+    let inside = said.strip_prefix("```").and_then(|rest| rest.split_once('\n')).and_then(|(_, rest)| rest.trim_end().strip_suffix("```"));
+    format!("{}\n", inside.unwrap_or(said).trim_end())
+}
+
+/// The workflow the line runs where a traveler is.
+fn run_of(line: &factory::Config, traveler: &Value) -> Option<String> {
     let (kind, station) = (traveler["kind"].as_str().unwrap_or_default(), traveler["station"].as_str().unwrap_or_default());
     match station == factory::HOLD {
         true => line.hold.run.clone(),
@@ -566,9 +627,14 @@ fn workflow_of(line: &factory::Config, traveler: &Value) -> String {
             .and_then(|routing| routing.operations.iter().find(|op| op.at == station))
             .and_then(|op| op.run.clone()),
     }
+}
+
+/// The workflow a traveler is worked under where it is: whose briefs and conversations it goes by.
+fn workflow_of(line: &factory::Config, traveler: &Value) -> String {
+    let kind = traveler["kind"].as_str().unwrap_or_default();
     // An interview is drafted by the product manager, then made by the builders and, where CI is red on it, put
     // right by the same ones, with one set of briefs and conversations: all go by the work's own name.
-    .map(|run| if ["draft", "make", "repair"].contains(&run.as_str()) { kind.to_string() } else { run })
+    run_of(line, traveler).map(|run| if ["draft", "make", "repair"].contains(&run.as_str()) { kind.to_string() } else { run })
     .unwrap_or_else(|| kind.to_string())
 }
 

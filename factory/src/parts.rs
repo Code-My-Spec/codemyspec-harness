@@ -113,6 +113,27 @@ pub fn specified(here: &Path, key: &str) -> bool {
     }
 }
 
+/// A journey file's text as the product manager handed it in for the work `key`: the works it comes `after`, or what
+/// is wrong with it.
+pub fn journey(content: &str, key: &str) -> Result<Vec<String>, String> {
+    let file = serde_yaml::from_str::<Value>(content).map_err(|e| format!("it is not YAML: {e}"))?;
+    if text(&file["slug"]) != key {
+        return Err(format!("its `slug` must be `{key}`"));
+    }
+    if text(&file["title"]).is_empty() {
+        return Err("it has no `title`".into());
+    }
+    let stages = file["stages"].as_array().filter(|stages| !stages.is_empty()).ok_or("it has no `stages`")?;
+    if let Some(n) = stages.iter().position(|s| ["id", "name", "done_when"].iter().any(|k| text(&s[k]).is_empty())) {
+        return Err(format!("stage {} needs an `id`, a `name` and a `done_when`", n + 1));
+    }
+    let after: Vec<String> = file["after"].as_array().into_iter().flatten().map(text).filter(|a| !a.is_empty()).collect();
+    match after.iter().any(|a| a == key) {
+        true => Err("it cannot come `after` itself".into()),
+        false => Ok(after),
+    }
+}
+
 /// Whether the work `key` needs no plan in the checkout `here`: it has one, or the project keeps no structure
 /// file, and so has no architect.
 pub fn planned(here: &Path, key: &str) -> bool {
