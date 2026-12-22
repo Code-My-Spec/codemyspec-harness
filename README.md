@@ -2,7 +2,7 @@
 
 This is the software factory that [CodeMySpec](https://codemyspec.com) runs, published as a worked example of building one on the open [factory](https://github.com/Code-My-Spec/factory) engine.
 
-New to the idea? Read [what a software factory is](https://codemyspec.com/blog/software-factory).
+New to the idea? Read [what a software factory is](https://codemyspec.com/blog/software-factory). To build your own, read [how to build a software factory](https://codemyspec.com/blog/how-to-build-a-software-factory).
 
 The engine knows nothing about software. It moves work through stations and asks a command what happened at each step. Everything here is what turns that into a line that takes a person's request to tested, merged code: the line's layout, the step executor, the briefs each agent reads, and the rules for each stack.
 
