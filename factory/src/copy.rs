@@ -173,6 +173,17 @@ pub fn root(repo: &Path, id: &str) -> PathBuf {
     PathBuf::from(format!("{}-{id}", repo.display()))
 }
 
+/// The work `said` is about: the one with a copy here whose id, or the short end of it people write, is in the
+/// words. None where they name no such work, or more than one.
+pub fn named(repo: &Path, said: &str) -> Option<String> {
+    let listed = git(repo, &["worktree", "list", "--porcelain"]).ok()?;
+    // By the folder's name: git gives its real path, which may not be how `repo` was written.
+    let prefix = format!("{}-", repo.file_name()?.to_string_lossy());
+    let ids = listed.lines().filter_map(|line| line.strip_prefix("worktree ")?.rsplit('/').next()?.strip_prefix(&prefix));
+    let mut about = ids.filter(|id| said.contains(id) || id.rsplit('-').next().is_some_and(|end| end.len() >= 8 && said.contains(end)));
+    about.next().filter(|_| about.next().is_none()).map(String::from)
+}
+
 /// The main copy (the first worktree git lists, even when `repo` is a linked
 /// one) and the branch it has checked out: work lands there.
 pub fn landing(repo: &Path) -> Option<(PathBuf, String)> {
@@ -320,20 +331,30 @@ pub fn own(repo: &Path, kind: &str, id: &str, project: &str, push: &Push) -> Out
 /// exit: `done`, or `failed` with the end of what it printed. The folder is the
 /// recipe's to leave files in (its SARIF, its screenshots) and is the pointer;
 /// it is `<git common dir>/factory/analysis/<tree>/<recipe>`, so what was found
-/// is kept by the tree it was found at.
+/// is kept by the tree it was found at, and it holds the last run there only.
 pub fn recipe(root: &Path, project: &str, recipe: &str) -> Outcome {
     let folder = match (kept(root), git(root, &["rev-parse", "HEAD^{tree}"])) {
         (Ok(dir), Ok(tree)) => dir.join("analysis").join(tree).join(recipe),
         (Err(why), _) | (_, Err(why)) => return outcome("error", why, ""),
     };
-    if let Err(why) = std::fs::create_dir_all(&folder) {
-        return outcome("error", format!("{}: {why}", folder.display()), "");
-    }
     let at = folder.to_string_lossy().to_string();
-    match sh("just", &root.join(project), &[recipe, &at]) {
-        (_, true) => outcome("done", "", at),
-        (out, false) => outcome("failed", tail(&out), at),
+    // Seen live: something else on the machine stopped every BEAM, a test run cut short that way exits 0, and two
+    // works landed on demos that had shown half their journeys. Pass or fail, it says nothing: it is run again.
+    // One the recipe's own time limit stopped says so, and has failed.
+    // shortcut: known by what a BEAM prints, which a test config that logs warnings only hides; the lasting check is client_utils'.
+    for _ in 0..3 {
+        // Seen live: a flake's report stayed in the folder, and the next two runs at that tree, green on it, were read as failing on it.
+        let _ = std::fs::remove_dir_all(&folder);
+        if let Err(why) = std::fs::create_dir_all(&folder) {
+            return outcome("error", format!("{}: {why}", folder.display()), "");
+        }
+        match sh("just", &root.join(project), &[recipe, &at]) {
+            (out, _) if out.contains("SIGTERM received - shutting down") && !out.contains("timed out after") => eprintln!("{recipe} was stopped from outside; running it again"),
+            (_, true) => return outcome("done", "", at),
+            (out, false) => return outcome("failed", tail(&out), at),
+        }
     }
+    outcome("failed", format!("`just {recipe}` was stopped from outside three times (SIGTERM), so it never ran to its end. Nothing here says the work is wrong."), at)
 }
 
 /// Merges the main copy's branch into the copy, then runs the recipe certify
@@ -410,17 +431,37 @@ pub fn put_back(root: &Path, since: &str, main: &str) -> Vec<String> {
     paths
 }
 
-/// The paths that differ in `root` from the commit `since`, committed or not, new files among them.
-pub fn changed(root: &Path, since: &str) -> Vec<String> {
-    let changed = [git(root, &["diff", "--name-only", since]), git(root, &["ls-files", "--others", "--exclude-standard"])];
-    changed.into_iter().flat_map(|out| out.unwrap_or_default().lines().map(String::from).collect::<Vec<_>>()).collect()
+// What the copy would hold had the turn since `since` done nothing but merge the main it merged, and the paths
+// that merge conflicts in, which whoever merged had to write.
+// Seen live: a builder merged main, every test main brought was taken for its own writing and undone, and the
+// landing deleted another journey's walk from main.
+fn untouched(root: &Path, since: &str) -> (String, Vec<String>) {
+    let none = (since.to_string(), vec![]);
+    let Some((_, main)) = landing(root) else { return none };
+    // The newest main the copy holds: the remote's may be ahead of this machine's.
+    let holds = [format!("{main}@{{upstream}}"), main].iter().filter_map(|main| git(root, &["merge-base", "HEAD", main]).ok()).reduce(|a, b| if git(root, &["merge-base", "--is-ancestor", &a, &b]).is_ok() { b } else { a });
+    let Some(main) = holds.filter(|main| git(root, &["merge-base", "--is-ancestor", main, since]).is_err()) else { return none };
+    // It ends with 1 where there are conflicts, and says the tree all the same.
+    let Ok(out) = Command::new("git").args(["merge-tree", "--write-tree", "--name-only", "--no-messages", since, &main]).current_dir(root).output() else { return none };
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut lines = said.lines().map(String::from);
+    lines.next().filter(|tree| !tree.is_empty()).map_or(none, |tree| (tree, lines.collect()))
 }
 
-/// Puts each of `paths` back as it was at the commit `at`, committed or not: for a turn by one who may not
-/// change them. A file made since is taken out. What was committed since is undone by a commit saying `why`.
-pub fn keep_as(root: &Path, at: &str, paths: &[String], why: &str) {
+/// The paths a turn changed in `root` since the commit `since`, committed or not, new files among them. What
+/// came with a merge of main is not the turn's.
+pub fn changed(root: &Path, since: &str) -> Vec<String> {
+    let (at, merged) = untouched(root, since);
+    let changed = [git(root, &["diff", "--name-only", &at]), git(root, &["ls-files", "--others", "--exclude-standard"])];
+    changed.into_iter().flat_map(|out| out.unwrap_or_default().lines().map(String::from).collect::<Vec<_>>()).filter(|path| !merged.contains(path)).collect()
+}
+
+/// Puts each of `paths` back as it was at the commit `since`, or as a main merged since has it, committed or not:
+/// for a turn by one who may not change them. A file made since is taken out. What was committed since is undone by a commit saying `why`.
+pub fn keep_as(root: &Path, since: &str, paths: &[String], why: &str) {
+    let (at, _) = untouched(root, since);
     for path in paths {
-        if git(root, &["checkout", at, "--", path]).is_err() {
+        if git(root, &["checkout", &at, "--", path]).is_err() {
             let _ = git(root, &["rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", path]);
             let _ = std::fs::remove_file(root.join(path));
         }

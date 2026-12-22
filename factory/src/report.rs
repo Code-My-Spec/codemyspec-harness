@@ -57,9 +57,10 @@ fn first_lines(said: &str) -> String {
     lines.join(" | ").chars().take(300).collect()
 }
 
-/// The failures that are the test's own fault: one whose lines hold any of `patterns`.
+/// The work's own tests that are at fault themselves: one of its parts', whose lines hold any of `patterns`.
+/// Seen live: another journey's test broke, and a work was sent back three times and held for it.
 pub fn unsound<'a>(failures: &'a [Failure], patterns: &[&str]) -> Vec<&'a Failure> {
-    failures.iter().filter(|f| patterns.iter().any(|p| !p.is_empty() && f.line.contains(p))).collect()
+    failures.iter().filter(|f| f.part.is_some() && patterns.iter().any(|p| !p.is_empty() && f.line.contains(p))).collect()
 }
 
 /// One line a failure: the part it names, or else the test's name, and what it failed with.
@@ -83,7 +84,8 @@ fn a_report_gives_each_failed_test_its_stage_and_its_first_lines() {
         {"name": "buy: stage 12 - pays", "status": "failed", "message": "\u{1b}[2mError:\u{1b}[22m expect(locator).toBeVisible() failed\n\nLocator: getByRole('heading', { name: 'Paid' })\nExpected: visible\nTimeout: 5000ms"},
         {"name": "buy: stage 2 - adds", "status": "failed", "message": "TypeError: page.clickOn is not a function"},
         {"name": "buy: stage 3 - looks", "status": "passed"},
-        {"name": "the cart adds up", "status": "failed", "message": "", "trace": "expected 3, got 2"}
+        {"name": "the cart adds up", "status": "failed", "message": "", "trace": "expected 3, got 2"},
+        {"name": "sell: stage 4 - ships", "status": "failed", "message": "TypeError: another journey's, and not this work's to put right"}
     ]);
     std::fs::write(dir.join("journeys.ctrf.json"), serde_json::json!({"results": {"tests": tests}}).to_string()).unwrap();
     // Any other JSON the recipe leaves there is no report.
@@ -91,7 +93,7 @@ fn a_report_gives_each_failed_test_its_stage_and_its_first_lines() {
     let failed = failures(&dir, "buy", "stage");
     assert_eq!(
         compact(&failed, "stage"),
-        "- stage 2: TypeError: page.clickOn is not a function\n- stage 12: Error: expect(locator).toBeVisible() failed | Locator: getByRole('heading', { name: 'Paid' }) | Expected: visible\n- the cart adds up: expected 3, got 2"
+        "- stage 2: TypeError: page.clickOn is not a function\n- stage 12: Error: expect(locator).toBeVisible() failed | Locator: getByRole('heading', { name: 'Paid' }) | Expected: visible\n- sell: stage 4 - ships: TypeError: another journey's, and not this work's to put right\n- the cart adds up: expected 3, got 2"
     );
     assert_eq!(unsound(&failed, &["TypeError", ""]).iter().map(|f| f.part).collect::<Vec<_>>(), [Some(2)]);
     let _ = std::fs::remove_dir_all(dir);

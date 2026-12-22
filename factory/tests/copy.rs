@@ -135,6 +135,25 @@ fn certify_checks_what_would_land_and_keeps_what_it_found_by_tree() {
 }
 
 #[test]
+fn a_recipe_stopped_from_outside_is_run_again_and_never_counts_as_passed() {
+    let app = project("stopped");
+    let told = "echo '[notice] SIGTERM received - shutting down'";
+    write(&app, "justfile", &format!("once dir:\n    echo ran >> ../once\n    @date +%N > {{{{dir}}}}/$(wc -l < ../once | tr -d ' ').json\n    @test $(wc -l < ../once) -gt 1 || {told}\nalways dir:\n    echo ran >> ../always\n    @{told}\nslow dir:\n    echo ran >> ../slow\n    @{told}\n    @echo 'ci: the journey step timed out after 600s and was killed'; exit 124\n"));
+    commit(&app, "recipes");
+    assert_eq!(recipe(&app, ".", "once").verdict, "done");
+    assert_eq!(lines(app.join("../once")), 2);
+    // What the stopped run left is gone, and so is the last run's when it is run again at the same tree.
+    let left = |out: &Outcome| std::fs::read_dir(&out.pointer).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(left(&recipe(&app, ".", "once")), ["3.json"]);
+    let out = recipe(&app, ".", "always");
+    assert_eq!((out.verdict.as_str(), lines(app.join("../always"))), ("failed", 3));
+    assert!(out.note.contains("stopped from outside"), "{}", out.note);
+    // Its own time limit is no outsider: it failed, once.
+    let out = recipe(&app, ".", "slow");
+    assert_eq!((out.verdict.as_str(), lines(app.join("../slow"))), ("failed", 1));
+}
+
+#[test]
 fn a_work_lands_as_one_merge_is_pushed_and_its_copy_is_taken_away() {
     let app = project("promote");
     let copy = PathBuf::from(own(&app, "journey", "bid", ".", &push()).pointer);
@@ -378,6 +397,55 @@ fn what_a_turn_changed_in_anothers_folder_is_put_back_committed_or_not() {
     commit_under(&app, "test/journeys", "The tester's tests, as it left them");
     assert!(run(&app, "git", &["status", "--porcelain"]).is_empty());
     assert_eq!(run(&app, "git", &["show", "HEAD:test/journeys/pay.spec.ts"]), "corrected");
+}
+
+#[test]
+fn what_main_brought_in_is_not_the_turns_and_a_change_to_it_goes_back_to_mains() {
+    let app = project("keep-as-merge");
+    write(&app, "test/journeys/old.ts", "one\n\n\n\nfive\n");
+    write(&app, "test/journeys/river.ts", "flaky\n");
+    write(&app, "test/journeys/both.ts", "line\n");
+    commit(&app, "tests");
+    let copy = PathBuf::from(own(&app, "story", "pay", ".", &push()).pointer);
+    let read = |path: &str| std::fs::read_to_string(copy.join(path)).unwrap();
+    write(&copy, "test/journeys/pay.ts", "mine\n");
+    write(&copy, "test/journeys/old.ts", "one, by the tester\n\n\n\nfive\n");
+    write(&copy, "test/journeys/both.ts", "line, by the tester\n");
+    commit(&copy, "the tester's");
+    let before = head(&copy);
+    // Another work lands meanwhile: a walk of its own, a test put right, and one this work's tester changed too.
+    write(&app, "test/journeys/iron.ts", "iron\n");
+    write(&app, "test/journeys/river.ts", "sound\n");
+    write(&app, "test/journeys/old.ts", "one\n\n\n\nfive, by main\n");
+    write(&app, "test/journeys/both.ts", "line, by main\n");
+    commit(&app, "landed meanwhile");
+    let merged = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "main"]).current_dir(&copy).status().unwrap();
+    assert!(!merged.success(), "both.ts conflicts");
+    write(&copy, "test/journeys/both.ts", "line, by both\n");
+    commit(&copy, "merge main");
+    assert!(changed(&copy, &before).is_empty(), "{:?}", changed(&copy, &before));
+    // The turn's own changes are still seen, and go back to what main brought.
+    write(&copy, "test/journeys/river.ts", "weakened\n");
+    std::fs::remove_file(copy.join("test/journeys/iron.ts")).unwrap();
+    write(&copy, "test/journeys/pay.ts", "weakened\n");
+    commit(&copy, "weakened");
+    let touched = changed(&copy, &before);
+    assert_eq!(touched, ["test/journeys/iron.ts", "test/journeys/pay.ts", "test/journeys/river.ts"]);
+    keep_as(&copy, &before, &touched, "put back");
+    assert_eq!([read("test/journeys/iron.ts"), read("test/journeys/river.ts"), read("test/journeys/pay.ts")], ["iron\n", "sound\n", "mine\n"]);
+    assert_eq!([read("test/journeys/old.ts"), read("test/journeys/both.ts")], ["one, by the tester\n\n\n\nfive, by main\n", "line, by both\n"]);
+    assert_eq!(run(&app, "git", &["diff", "--name-only", "main...story/pay"]).lines().collect::<Vec<_>>(), ["test/journeys/both.ts", "test/journeys/old.ts", "test/journeys/pay.ts"]);
+}
+
+#[test]
+fn a_message_names_its_work_by_its_id_or_the_end_of_it() {
+    let app = project("named");
+    own(&app, "interview", "interview-3cf112aa", ".", &push());
+    own(&app, "interview", "interview-9efacd96", ".", &push());
+    let said = |text: &str| named(&app, text);
+    assert_eq!(said("Please release Gods (3cf112aa)."), Some("interview-3cf112aa".into()));
+    assert_eq!(said("interview-9efacd96 is ready"), Some("interview-9efacd96".into()));
+    assert_eq!([said("How is the queue?"), said("3cf112aa waits on 9efacd96"), said("an interview")], [None, None, None]);
 }
 
 #[test]

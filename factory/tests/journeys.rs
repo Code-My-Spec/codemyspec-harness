@@ -390,7 +390,7 @@ fn on_the_flow_line_one_work_goes_through_spec_kit_s_steps_and_its_tests_are_run
     // tests, tasks, implement. Tests that fail when run send it back to implement, and nowhere earlier.
     assert_eq!(
         steps(&world, "i"),
-        ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "implement", "run", "certify", "demo", "promote", "ci"]
+        ["interview", "specify", "copy", "kit", "plan", "review", "tests", "check", "tasks", "dispute", "implement", "run", "implement", "run", "certify", "demo", "promote", "ci"]
     );
     f.record("i", None, vec![Evidence::new("ci", DONE)]).unwrap();
     settle(&mut f, &mut world);
@@ -566,7 +566,7 @@ fn noted(t: &Traveler, name: &str) -> String {
     t.evidence.iter().rev().find(|e| e.name == name).map(|e| e.note.clone()).unwrap_or_default()
 }
 
-const SOUND: [&str; 15] = ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tasks", "dispute", "implement", "run", "certify", "demo", "promote", "ci"];
+const SOUND: [&str; 16] = ["interview", "specify", "copy", "kit", "plan", "review", "tests", "check", "tasks", "dispute", "implement", "run", "certify", "demo", "promote", "ci"];
 
 #[test]
 fn every_agent_step_of_the_flow_line_has_its_brief() {
@@ -666,7 +666,7 @@ fn a_test_that_breaks_of_itself_goes_back_to_the_tester_before_the_builder_sees_
     let f = plant.build();
     let t = f.get(KEY).unwrap();
 
-    assert_eq!(plant.steps()[..11], ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tests", "tests", "tasks", "dispute"]);
+    assert_eq!(plant.steps()[..12], ["interview", "specify", "copy", "kit", "plan", "review", "tests", "tests", "tests", "check", "tasks", "dispute"]);
     assert_eq!(verdicts(t, "tests"), ["again", "again", "done"]);
     assert_eq!(t.station, "landed");
     // A run that left no stage's failure in its report did not run the tests: the tester is told, with its end.
@@ -681,6 +681,35 @@ fn a_test_that_breaks_of_itself_goes_back_to_the_tester_before_the_builder_sees_
     // The builder was asked once, after the tests were sound.
     assert_eq!(plant.steps().iter().filter(|s| **s == "implement").count(), 1);
     assert!(plant.steps().iter().position(|s| *s == "implement") > plant.steps().iter().rposition(|s| *s == "tests"));
+}
+
+#[test]
+fn tests_that_prove_less_than_their_stage_says_go_back_to_the_tester_by_number() {
+    let mut plant = Plant::new("shallow");
+    plant.turn("check", 1, "verdict=failed; note='Stage 2: the contact is found. The test only finds the search box; it must search and see the contact.'");
+    plant.turn("tests", 2, "stage 2 'needs built/2'");
+    let f = plant.build();
+    let t = f.get(KEY).unwrap();
+    assert_eq!(plant.steps()[6..11], ["tests", "check", "tests", "check", "tasks"]);
+    assert_eq!((verdicts(t, "check"), t.station.as_str()), (vec!["failed".to_string(), "done".to_string()], "landed"));
+    // Only the stage named is asked for again, with the reviewer's words; the reviewer is the one who read the plan.
+    let (again, _) = plant.told("tests", 2);
+    assert!(again.contains("it must search and see the contact") && again.contains("stage 2: finds") && !again.contains("stage 1: adds"), "{again}");
+    assert_eq!(plant.told("check", 1).1, plant.told("review", 1).1);
+
+    // Failed a third time, it is the manager's, and nobody has built to them.
+    let mut plant = Plant::new("always-shallow");
+    for n in 1..=3 {
+        plant.turn("check", n, &format!("verdict=failed; note='nothing is proved, {n}'"));
+        plant.turn("tests", n + 1, &format!("stage 1 'needs built/1'; stage 2 'needs built/2'; echo {n} > test/journeys/helper"));
+    }
+    let f = plant.build();
+    let t = f.get(KEY).unwrap();
+    assert_eq!((verdicts(t, "check"), t.station.as_str()), (vec!["failed".to_string(), "failed".into(), "unanswered".into()], HOLD));
+    // No stage named: all of them are asked for again.
+    let (again, _) = plant.told("tests", 2);
+    assert!(again.contains("stage 1: adds") && again.contains("stage 2: finds"), "{again}");
+    assert!(!plant.steps().contains(&"implement"));
 }
 
 #[test]
@@ -730,7 +759,7 @@ fn a_dispute_the_tester_upholds_changes_the_test_and_the_builder_goes_on() {
     let f = plant.build();
     let t = f.get(KEY).unwrap();
 
-    assert_eq!(plant.steps()[8..], ["dispute", "implement", "dispute", "implement", "run", "certify", "demo", "promote", "ci"]);
+    assert_eq!(plant.steps()[9..], ["dispute", "implement", "dispute", "implement", "run", "certify", "demo", "promote", "ci"]);
     assert_eq!(verdicts(t, "implement"), ["disputed", "done"]);
     assert_eq!(verdicts(t, "ruling"), ["upheld"]);
     assert_eq!(t.station, "landed");
@@ -827,7 +856,7 @@ fn a_build_that_still_fails_after_three_fix_rounds_is_held_with_what_was_tried()
     let t = f.get(KEY).unwrap();
 
     // The build, three fix rounds, and then no fifth turn: the work is held.
-    assert_eq!(plant.steps()[9..], ["implement", "run", "implement", "run", "implement", "run", "implement", "run", "implement"]);
+    assert_eq!(plant.steps()[10..], ["implement", "run", "implement", "run", "implement", "run", "implement", "run", "implement"]);
     assert_eq!(verdicts(t, "implement"), ["done", "done", "done", "done", "spent"]);
     assert_eq!(t.station, HOLD);
     // Each fix round is told which stages fail and the first lines of each, not the run's output.

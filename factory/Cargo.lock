@@ -69,7 +69,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "factory"
 version = "0.1.0"
-source = "git+https://github.com/Code-My-Spec/factory#df27a355115a30e58a40329fd02722e40437654f"
+source = "git+https://github.com/Code-My-Spec/factory#01132cc62cbb62fd065202fc84dee02f7f330264"
 dependencies = [
  "serde",
 ]
@@ -246,7 +246,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "linehand"
 version = "0.1.0"
-source = "git+https://github.com/Code-My-Spec/linehand#98074e5f56bd47cbe582da54171100e46d235e95"
+source = "git+https://github.com/Code-My-Spec/linehand#491cfd9b1d25f41867d27c7e857bad397c0496ee"
 dependencies = [
  "serde_json",
  "ureq",

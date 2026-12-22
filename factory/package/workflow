@@ -84,11 +84,27 @@ settings() {
     | . + {hooks: {perform: $run, check: [], parts: [], message: $run}, events: []}' "$here/line.json"
 }
 
+# Ends every process started under $1, whatever group it put itself in, and waits until they are gone.
+# Seen live: a demo's browser and database outlived a restart, and the demo run again found its port taken.
+clear_out() {
+  local under tries=0
+  under=$(ps -axo pid=,ppid= | awk -v root="$1" '{ up[$1] = $2 }
+    END { for (p in up) { q = p; while (q != root && (q in up)) q = up[q]; if (q == root && p != root) print p } }')
+  [ -n "$under" ] || return 0
+  kill $under 2>/dev/null
+  while [ $tries -lt 10 ] && kill -0 $under 2>/dev/null; do sleep 1; tries=$((tries + 1)); done
+  kill -9 $under 2>/dev/null
+  return 0
+}
+
+# What tells one package from the next: the command, and the version beside it where it was replaced in place.
+package() { cat "$self" "$here/VERSION" 2>/dev/null | cksum; }
+
 # Runs one project's plant until either half of it ends, or the service does. It is a process group of its own,
 # so its agents end with it and none is left working on a copy the next plant takes up.
 plant() {
   local file=$1 dir repo project url id remote branch server tries=0 was
-  was=$(cksum < "$self")
+  was=$(package)
   dir="$(dirname "$file")/plant"
   repo=$(get "$file" .manager.repo); url=$(get "$file" '$server.url'); id=$(get "$file" '$server.project_id')
   project=$(get "$file" .manager.project); remote=$(get "$file" .push.remote); branch=$(get "$file" .push.branch)
@@ -105,25 +121,24 @@ plant() {
   export ALLOY_BIN="$here/bin/alloy" CMS_STEP_LOGS="$dir/logs"
   # A Rust app's recipes write their evidence with the core plugin's programs, and its agents need cargo.
   [ -f "$repo/$project/Cargo.toml" ] && export CODEMYSPEC_PLUGIN="$here/plugin" PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-  rm -f "$dir/factory.db.port"
+  rm -f "$dir/factory.db.port" "$dir/replaced"
   # 7200: how long a step may be silent. How much is worked at once is each line's `count` in line.json.
   "$here/bin/harness" serve "$dir/factory.json" --db "$dir/factory.db" --port 0 --timeout 7200 --name "$(cat "$state/name")" \
     --orders "$orders" --topic "plant:$id" --state-dir "$state" --auth-header x-cms-token &
   local serve=$!
   while [ ! -s "$dir/factory.db.port" ] && kill -0 $serve 2>/dev/null && [ $tries -lt 30 ]; do sleep 1; tries=$((tries + 1)); done
   [ -s "$dir/factory.db.port" ] || { echo "workflow: the plant for $repo did not start" >&2; kill 0; }
-  "$here/bin/harness" work --url "http://127.0.0.1:$(cat "$dir/factory.db.port")" --name loop --server "$orders" --state-dir "$state" &
+  "$here/bin/harness" work --url "http://127.0.0.1:$(cat "$dir/factory.db.port")" --name loop --server "$orders" --state-dir "$state" --until "$dir/replaced" &
   local work=$!
   echo "workflow: $repo is served on port $(cat "$dir/factory.db.port")"
   # The parent is the service.
-  # After an upgrade it ends between steps (a step is a child of the worker), and the service starts the new one.
+  # After an upgrade the worker begins no new step and ends when those it is on are done; the service starts the new one.
   while kill -0 $serve 2>/dev/null && kill -0 $work 2>/dev/null && kill -0 $PPID 2>/dev/null; do
-    # Seen live: a busy plant's gap between two steps is shorter than two seconds, and it never upgraded.
-    if [ "$(cksum < "$self")" = "$was" ]; then sleep 2; else
-      pgrep -P $work >/dev/null || { echo "workflow: $repo goes on in the upgraded package"; break; }
-      sleep 0.1
-    fi
+    [ "$(package)" = "$was" ] || : > "$dir/replaced"
+    sleep 2
   done
+  [ ! -f "$dir/replaced" ] || echo "workflow: $repo goes on in the upgraded package"
+  clear_out $$
   kill 0
 }
 
@@ -144,7 +159,11 @@ start() {
   # One service at a time: two plants on one project would share its record.
   if ! lock; then die "it is already running, as process $(cat "$state/pid")"; fi
   files=(); pids=()
-  stop() { trap - EXIT; for pid in ${pids[@]+"${pids[@]}"}; do kill -- "-$pid" 2>/dev/null; done; rm -f "$state/pid"; exit 0; }
+  stop() {
+    trap - EXIT
+    for pid in ${pids[@]+"${pids[@]}"}; do (clear_out "$pid"; kill -- "-$pid" 2>/dev/null) & done
+    wait; rm -f "$state/pid"; exit 0
+  }
   trap stop TERM INT EXIT
   # Each plant in a process group of its own.
   set -m

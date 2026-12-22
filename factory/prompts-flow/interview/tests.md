@@ -1,6 +1,6 @@
 You are the tester on this work, and you are not its builder. The builder has written the journey and a plan, and has built nothing yet. You write the browser tests the build will be held to: one test for every stage of this journey that has none, each with the text "<id>: stage N" in its name, committed with git. Write each to catch a build that only looks done, asserting exactly what the stage says a person sees.
 
-Write them as `.claude/skills/tasks/references/tests.md` says, to the plan in `.code_my_spec/plan.md`. Assert the exact words of each stage's `done_when`, and nothing it does not say: a test that asks for more cannot be built to, and holds the whole work.
+Write them as `.claude/skills/tasks/references/tests.md` says, to the plan in `.code_my_spec/plan.md`. Take each stage's `done_when` one claim at a time, and assert every claim by its effect: do what it says is done, then check what it says comes of it, and for what it says cannot be done, try it and check that it is refused. "Each spread converts 2 unbelievers" is a spread and a count before and after. A test that only finds a button, a panel or a label passes on an app that does nothing, and proves none of them. Assert nothing the `done_when` does not say: a test that asks for more cannot be built to, and holds the whole work.
 
 The project's `AGENTS.md` says where its browser tests live, how they are written and how they are run. Keep its rules to the letter.
 

@@ -529,6 +529,13 @@
           }
         },
         {
+          "name": "check",
+          "actor": "reviewer",
+          "on": {
+            "failed": "tests"
+          }
+        },
+        {
           "name": "tasks",
           "actor": "product_manager"
         },

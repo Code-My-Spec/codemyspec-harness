@@ -467,7 +467,7 @@ fn step() -> Result<Value, String> {
                 let wrong = report::unsound(&failed, &unsound);
                 if !wrong.is_empty() {
                     let theirs: Vec<usize> = wrong.iter().filter_map(|f| f.part).collect();
-                    return Ok(sent("again", format!("{WRONG_WAY}\n{}", report::compact(wrong, word)), if theirs.is_empty() { &todo } else { &theirs }));
+                    return Ok(sent("again", format!("{WRONG_WAY}\n{}", report::compact(wrong, word)), &theirs));
                 }
                 let stages = failed.iter().filter(|f| f.part.is_some()).count();
                 return Ok(part("red", format!("{stages} of {} {word}s have a test that fails because what it looks for is not built yet.", parts.texts.len())));
@@ -579,8 +579,19 @@ fn step() -> Result<Value, String> {
             if !undone.is_empty() {
                 answer["note"] = json!(format!("{}\n\nRefused: story and journey files are never the manager's to change, so these were put back as they were: {}.", text(&answer["note"]), undone.join(", ")));
             }
-            // A plan sent back twice and still failing its check is not being put right: the manager's.
-            if workflow == "interview" && name == "review" && answer["verdict"] == "failed" && count(&name, "failed") >= 2 {
+            // Tests found to prove less than their stages say go back to the tester, by the stages named; all, if none is.
+            // Seen live: a work passed 13 of 13 stages, three agreed parts not built, on tests that found only buttons.
+            if let ("check", "failed", Some(parts)) = (name.as_str(), text(&answer["verdict"]).as_str(), parts::of(&Path::new(&cwd).join(&project), &key)) {
+                let said = text(&answer["note"]).to_lowercase();
+                let mut named: Vec<usize> = said.split(parts.word).skip(1).filter_map(|rest| rest.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).filter(|n| (1..=parts.texts.len()).contains(n)).collect();
+                named.sort();
+                named.dedup();
+                let named = if named.is_empty() { (1..=parts.texts.len()).collect() } else { named };
+                let note = "The reviewer finds that these tests would pass on an app that does not do what the stage says. Rewrite each to hold every claim it names.";
+                answer["evidence"] = json!([{ "name": "part", "verdict": "again", "note": note, "pointer": named.iter().map(usize::to_string).collect::<Vec<_>>().join(",") }]);
+            }
+            // A plan, or tests, sent back twice and still failing the check is not being put right: the manager's.
+            if workflow == "interview" && ["review", "check"].contains(&name.as_str()) && answer["verdict"] == "failed" && count(&name, "failed") >= 2 {
                 answer["verdict"] = json!("unanswered");
             }
             // The manager taps out: it messages support and leaves its step unfinished, so the work waits where it
@@ -646,7 +657,9 @@ fn message_for(repo: &Path, project: &str, flag: &dyn Fn(&str) -> Option<String>
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let message = &given["message"];
     // The server says which work a round of answers is for; any other message names its work in its words, if it has one.
-    let (role, about) = (text(&message["to"]), text(&message["work"]));
+    // Seen live: the manager, asked by a chat to put a held work right, had no shell to do it with, reached for one and crashed.
+    let role = text(&message["to"]);
+    let about = Some(text(&message["work"])).filter(|work| !work.is_empty()).or_else(|| copy::named(repo, &text(&message["text"])).filter(|_| role == "manager")).unwrap_or_default();
     let prompts = flag("--prompts").ok_or("--prompts <dir> is missing")?;
     let line = cms_line::line();
     let hold = line.hold.run.clone().unwrap_or_default();
@@ -677,6 +690,9 @@ fn message_for(repo: &Path, project: &str, flag: &dyn Fn(&str) -> Option<String>
     let copy = Some(copy::root(repo, &about)).filter(|root| !about.is_empty() && root.exists());
     let in_copy = copy.is_some();
     let cwd = copy.unwrap_or_else(|| repo.join(project)).to_string_lossy().to_string();
+    if role == "manager" && !in_copy {
+        said += "\n\nThis message names no work that has a copy here, or more than one, so you can read files and nothing more: you have no shell this time.";
+    }
     let sessions = copy::kept(repo).map(|dir| dir.join("sessions"))?;
     std::fs::create_dir_all(&sessions).map_err(|e| e.to_string())?;
     let input = json!({ "step": { "name": "message" }, "message": message }).to_string();
@@ -712,7 +728,7 @@ fn message_for(repo: &Path, project: &str, flag: &dyn Fn(&str) -> Option<String>
 // What each agent's step may use, as the old loop's workflow files gave them: one that judges or sorts changes nothing.
 fn tools(step: &str) -> &'static str {
     match step {
-        "review" | "triage" | "groom" => "read,bash",
+        "review" | "check" | "triage" | "groom" => "read,bash",
         "interview" => "read,write,bash",
         _ => "read,edit,write,bash",
     }
