@@ -12,7 +12,7 @@ It is an example to read and adapt. It is not a product you can install and run 
 
 | Path | What it is |
 |---|---|
-| `factory/line.json` | The line: stations, workers, routings and workflows, read by the engine as its config. `flow.json` and `lean.json` are two other layouts of the same line. |
+| `factory/line.json` | The lines (one for interviews, one for product work, four for production, one for bugs), the stocks between them, and the workers, routings and workflows, read by the engine as its config. A line's `count` is how many works it carries at once. `flow.json` and `lean.json` are two other layouts of the same line. |
 | `factory/src/bin/cms-step.rs` | The step executor, given to the engine's harness as its `perform` and `message` command. One process a step: it reads the step and the work on standard input and prints a verdict. |
 | `factory/src/copy.rs` | The work's own git worktree and branch, the `just` recipes (run, certify, demo), the merge, and the evidence upload. |
 | `factory/src/parts.rs`, `report.rs` | Which story criteria or journey stages still lack a test, and what a failed run's report says of each. |
@@ -31,6 +31,7 @@ What the executor enforces rather than asks for is the part worth reading:
 - A builder gets a fixed number of fix rounds, and a dispute over a test is ruled on by what happened to the test, not by what was said.
 - A step that judges or sorts leaves the checkout as it found it.
 - A journey's demo that shows no picture or recording is not a demo.
+- A work red in CI goes to the bug line, to the builder who made it, in the same conversation. Each agent step's record points at its Claude transcript.
 
 ## Adding a stack
 

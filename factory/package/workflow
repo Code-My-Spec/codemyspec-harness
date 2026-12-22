@@ -7,6 +7,8 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 home=${WORKFLOW_HOME:-$HOME/.workflow}
 state="$home/plant"
+# The command the service runs. A package upgrade puts another program behind it: a plant started through it is the new one.
+self=${WORKFLOW_COMMAND:-$0}
 
 die() { echo "workflow: $*" >&2; exit 1; }
 
@@ -51,9 +53,14 @@ init() {
   file="$home/projects/$name/config.json"
   [ ! -e "$file" ] || die "$file already exists; give another --name"
   mkdir -p "$(dirname "$file")"
-  jq -n --arg repo "$repo" --arg url "$server" --arg id "$project" \
-    '{manager: {repo: $repo}, server: {url: $url, project_id: $id}}' > "$file"
-  printf 'Wrote %s.\n\nNext:\n\n    workflow sign-in\n    brew services start codemyspec\n' "$file"
+  # The branch is found here, in the person's shell: git asked by the service has hung on a removable disk.
+  local branch
+  branch=$(git -C "$repo" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')
+  [ -n "$branch" ] || branch=$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null)
+  jq -n --arg repo "$repo" --arg url "$server" --arg id "$project" --arg branch "$branch" \
+    '{manager: {repo: $repo}, server: {url: $url, project_id: $id}} + (if $branch == "" then {} else {push: {branch: $branch}} end)' > "$file"
+  local run="brew services start codemyspec"; [ "$(uname -s)" = Darwin ] || run="workflow start"
+  printf 'Wrote %s.\n\nNext:\n\n    workflow sign-in\n    %s\n' "$file" "$run"
 }
 
 sign_in() {
@@ -72,15 +79,16 @@ settings() {
   [ -f "$repo/$project/Cargo.toml" ] && { kit="$kit,$here/kit/rust"; tests=tests,browser/tests; journeys=tests/journeys,browser/tests; }
   jq --arg step "$here/bin/cms-step" --arg prompts "$here/prompts" --arg repo "$repo" --arg project "$project" \
     --arg id "$id" --arg remote "$remote" --arg branch "$branch" --arg kit "$kit" --arg tests "$tests" --arg journeys "$journeys" '
-    [$step, "--repo", $repo, "--project", $project, "--prompts", $prompts, "--branch", $branch, "--remote", $remote,
-     "--project-id", $id, "--kit", $kit] + (if $tests == "" then [] else ["--tests", $tests, "--journeys", $journeys] end) as $run
+    ([$step, "--repo", $repo, "--project", $project, "--prompts", $prompts, "--branch", $branch, "--remote", $remote,
+     "--project-id", $id, "--kit", $kit] + (if $tests == "" then [] else ["--tests", $tests, "--journeys", $journeys] end)) as $run
     | . + {hooks: {perform: $run, check: [], parts: [], message: $run}, events: []}' "$here/line.json"
 }
 
 # Runs one project's plant until either half of it ends, or the service does. It is a process group of its own,
 # so its agents end with it and none is left working on a copy the next plant takes up.
 plant() {
-  local file=$1 dir repo project url id remote branch server tries=0
+  local file=$1 dir repo project url id remote branch server tries=0 was
+  was=$(cksum < "$self")
   dir="$(dirname "$file")/plant"
   repo=$(get "$file" .manager.repo); url=$(get "$file" '$server.url'); id=$(get "$file" '$server.project_id')
   project=$(get "$file" .manager.project); remote=$(get "$file" .push.remote); branch=$(get "$file" .push.branch)
@@ -94,22 +102,28 @@ plant() {
   [ -s "$state/name" ] || { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | cut -c1-8 | sed "s/^/$(machine)-/" > "$state/name"
   settings "$repo" "$project" "$id" "$remote" "$branch" > "$dir/factory.json" || die "$file: its plant's settings were not written"
   local orders="ws${server#http}/socket/websocket?vsn=2.0.0"
-  export CMS_STEP_LOGS="$dir/logs"
+  export ALLOY_BIN="$here/bin/alloy" CMS_STEP_LOGS="$dir/logs"
   # A Rust app's recipes write their evidence with the core plugin's programs, and its agents need cargo.
   [ -f "$repo/$project/Cargo.toml" ] && export CODEMYSPEC_PLUGIN="$here/plugin" PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
   rm -f "$dir/factory.db.port"
-  # 7200: how long a step may be silent. One open order, and one agent a role: a role keeps one conversation.
+  # 7200: how long a step may be silent. How much is worked at once is each line's `count` in line.json.
   "$here/bin/harness" serve "$dir/factory.json" --db "$dir/factory.db" --port 0 --timeout 7200 --name "$(cat "$state/name")" \
-    --orders "$orders" --topic "plant:$id" --open 1 --state-dir "$state" --auth-header x-cms-token &
+    --orders "$orders" --topic "plant:$id" --state-dir "$state" --auth-header x-cms-token &
   local serve=$!
   while [ ! -s "$dir/factory.db.port" ] && kill -0 $serve 2>/dev/null && [ $tries -lt 30 ]; do sleep 1; tries=$((tries + 1)); done
   [ -s "$dir/factory.db.port" ] || { echo "workflow: the plant for $repo did not start" >&2; kill 0; }
-  "$here/bin/harness" work --url "http://127.0.0.1:$(cat "$dir/factory.db.port")" --name loop --server "$orders" --state-dir "$state" \
-    --free product_manager=1 --free architect=1 --free designer=1 --free coder=1 --free manager=1 --free support=1 &
+  "$here/bin/harness" work --url "http://127.0.0.1:$(cat "$dir/factory.db.port")" --name loop --server "$orders" --state-dir "$state" &
   local work=$!
   echo "workflow: $repo is served on port $(cat "$dir/factory.db.port")"
-  # $$ is the service itself, here too.
-  while kill -0 $serve 2>/dev/null && kill -0 $work 2>/dev/null && kill -0 $$ 2>/dev/null; do sleep 2; done
+  # The parent is the service.
+  # After an upgrade it ends between steps (a step is a child of the worker), and the service starts the new one.
+  while kill -0 $serve 2>/dev/null && kill -0 $work 2>/dev/null && kill -0 $PPID 2>/dev/null; do
+    # Seen live: a busy plant's gap between two steps is shorter than two seconds, and it never upgraded.
+    if [ "$(cksum < "$self")" = "$was" ]; then sleep 2; else
+      pgrep -P $work >/dev/null || { echo "workflow: $repo goes on in the upgraded package"; break; }
+      sleep 0.1
+    fi
+  done
   kill 0
 }
 
@@ -141,7 +155,7 @@ start() {
       for i in ${files[@]+"${!files[@]}"}; do [ "${files[$i]}" = "$file" ] && found=$i; done
       [ -n "$found" ] && kill -0 "${pids[$found]}" 2>/dev/null && continue
       [ -n "$found" ] || { found=${#files[@]}; files[$found]=$file; }
-      plant "$file" </dev/null &
+      "$self" plant "$file" </dev/null &
       pids[$found]=$!
     done < <(configs)
     sleep 10 & wait $!
@@ -153,6 +167,7 @@ case "${1:-}" in
   init|add) shift; init "$@" ;;
   sign-in) shift; sign_in "$@" ;;
   start) start ;;
+  plant) plant "$2" ;;
   projects) configs | while IFS= read -r file; do echo "$(get "$file" .manager.repo)  $(get "$file" '$server.project_id')  $file"; done ;;
   version) echo "workflow $(cat "$here/VERSION")" ;;
   *) die "usage: workflow init [--repo <path>] --server <url> --project <id> [--name <name>] | sign-in [<url>] | start | projects | version" ;;

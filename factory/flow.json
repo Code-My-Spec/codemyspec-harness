@@ -4,6 +4,10 @@
       "name": "interview",
       "steps": [
         {
+          "name": "interview",
+          "actor": "seat"
+        },
+        {
           "name": "copy",
           "actor": "copy"
         },
@@ -13,11 +17,10 @@
         },
         {
           "name": "specify",
-          "actor": "product_manager"
-        },
-        {
-          "name": "interview",
-          "actor": "seat"
+          "actor": "product_manager",
+          "on": {
+            "unclear": "interview"
+          }
         },
         {
           "name": "plan",
@@ -75,13 +78,6 @@
           "actor": "recipe",
           "on": {
             "failed": "implement"
-          }
-        },
-        {
-          "name": "approve",
-          "actor": "owner",
-          "on": {
-            "rejected": "implement"
           }
         },
         {

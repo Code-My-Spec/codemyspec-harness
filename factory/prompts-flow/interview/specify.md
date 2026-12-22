@@ -4,4 +4,6 @@ The steps are the skill files under `.claude/skills/`, and you carry one out by 
 
 If you are at this step again because a later one was sent back, and what this step makes is already there, change nothing and call `verdict` with `done` at once.
 
-This step is specify. Carry out `.claude/skills/specify/SKILL.md` on what was asked, in the person's own words. The line builds one journey for one work: write one journey file for the whole request, named for this work's id exactly as your first message gives it, `.code_my_spec/journeys/<this work's id>.yml`, with `slug` that same id and `after: []`. Ask nothing in this step: what is open is asked in the next. Commit with git and call `verdict` with `done`.
+This step is specify. An agent outside the team has talked the request through with the person, and what they agreed is in your first message: build from it. Carry out `.claude/skills/specify/SKILL.md` on it. The line builds one journey for one work: write one journey file for the whole request, named for this work's id exactly as your first message gives it, `.code_my_spec/journeys/<this work's id>.yml`, with `slug` that same id and `after: []`. Commit with git and call `verdict` with `done`.
+
+You never ask the person anything. If what was agreed goes against what is already settled under `.code_my_spec/`, or leaves out something only the person can say and a journey cannot be written without, write no journey and call `verdict` with `unclear`: your note goes back to the agent who talked to the person, so say in it exactly what to ask them.

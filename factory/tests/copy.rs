@@ -160,6 +160,12 @@ fn a_work_lands_as_one_merge_is_pushed_and_its_copy_is_taken_away() {
     assert!(!copy.exists());
     assert!(run(&app, "git", &["branch", "--list", "journey/bid"]).is_empty());
     assert_eq!(lines(app.parent().unwrap().join("teardowns")), 1);
+
+    // A folder left where the copy was is not the copy: a red after landing is fixed in a fresh one.
+    std::fs::create_dir_all(copy.join("_build")).unwrap();
+    let again = own(&app, "journey", "bid", ".", &push());
+    assert_eq!((again.verdict.as_str(), again.note.as_str()), ("done", ""));
+    assert!(copy.join("bid.txt").exists());
 }
 
 #[test]
@@ -168,8 +174,12 @@ fn the_product_managers_own_work_lands_its_story_files() {
     let copy = PathBuf::from(own(&app, "specify", "pay", ".", &push()).pointer);
     write(&copy, "stories/pay.yml", "title: pay by card\n");
     commit(&copy, "specified");
+    // Its plan is its own paper: it stays on the branch, so the next work's plan never meets it on main.
+    write(&copy, ".code_my_spec/plan.md", "pay's plan\n");
+    commit(&copy, "planned");
     assert_eq!(promote(&copy, "pay", &push(), &[], true).verdict, "done");
     assert_eq!(std::fs::read_to_string(app.join("stories/pay.yml")).unwrap(), "title: pay by card\n");
+    assert!(!app.join(".code_my_spec/plan.md").exists());
 }
 
 #[test]

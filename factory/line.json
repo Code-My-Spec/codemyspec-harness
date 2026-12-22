@@ -1,26 +1,53 @@
 {
+  "stocks": [
+    "interviews",
+    "incoming",
+    "agreed",
+    "triaged",
+    "specs",
+    "merged",
+    "landed"
+  ],
   "lines": [
     {
-      "name": "intake",
+      "name": "interview",
+      "count": 1,
+      "stations": [
+        {
+          "name": "interview",
+          "worker": "seat"
+        }
+      ]
+    },
+    {
+      "name": "product",
+      "count": 1,
       "stations": [
         {
           "name": "triage",
           "worker": "product_manager",
           "buffer": "all"
+        },
+        {
+          "name": "specify",
+          "worker": "product_manager"
+        }
+      ]
+    },
+    {
+      "name": "planning",
+      "count": 1,
+      "stations": [
+        {
+          "name": "plan",
+          "worker": "architect"
         }
       ]
     },
     {
       "name": "design",
+      "count": 1,
       "stations": [
-        {
-          "name": "specify",
-          "worker": "product_manager"
-        },
-        {
-          "name": "plan",
-          "worker": "architect"
-        },
         {
           "name": "design",
           "worker": "designer"
@@ -28,7 +55,8 @@
       ]
     },
     {
-      "name": "build",
+      "name": "production",
+      "count": 4,
       "stations": [
         {
           "name": "build",
@@ -37,10 +65,26 @@
       ]
     },
     {
-      "name": "release",
+      "name": "bug",
+      "count": 1,
       "stations": [
         {
-          "name": "landed"
+          "name": "fix",
+          "worker": "coder"
+        },
+        {
+          "name": "repair",
+          "worker": "coder"
+        }
+      ]
+    },
+    {
+      "name": "ci",
+      "count": 0,
+      "stations": [
+        {
+          "name": "ci",
+          "worker": "ci"
         }
       ]
     }
@@ -63,6 +107,12 @@
     },
     {
       "name": "support"
+    },
+    {
+      "name": "seat"
+    },
+    {
+      "name": "ci"
     }
   ],
   "workflows": [
@@ -111,13 +161,6 @@
           "actor": "merge",
           "on": {
             "refused": "work"
-          }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "copy"
           }
         }
       ]
@@ -182,13 +225,6 @@
           "on": {
             "refused": "work"
           }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "copy"
-          }
         }
       ]
     },
@@ -223,13 +259,6 @@
           "on": {
             "refused": "fix"
           }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "fix"
-          }
         }
       ]
     },
@@ -263,13 +292,6 @@
           "actor": "merge",
           "on": {
             "refused": "work"
-          }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "copy"
           }
         }
       ]
@@ -332,13 +354,6 @@
           "on": {
             "refused": "survey"
           }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "survey"
-          }
         }
       ]
     },
@@ -376,13 +391,6 @@
           "actor": "merge",
           "on": {
             "refused": "design"
-          }
-        },
-        {
-          "name": "ci",
-          "actor": "wait",
-          "on": {
-            "red": "design"
           }
         }
       ]
@@ -475,6 +483,144 @@
       ]
     },
     {
+      "name": "talk",
+      "steps": [
+        {
+          "name": "interview",
+          "actor": "seat"
+        }
+      ]
+    },
+    {
+      "name": "draft",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "kit",
+          "actor": "kit"
+        },
+        {
+          "name": "specify",
+          "actor": "product_manager"
+        }
+      ]
+    },
+    {
+      "name": "make",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "kit",
+          "actor": "kit"
+        },
+        {
+          "name": "plan",
+          "actor": "product_manager"
+        },
+        {
+          "name": "review",
+          "actor": "reviewer",
+          "on": {
+            "failed": "plan"
+          }
+        },
+        {
+          "name": "tests",
+          "actor": "tester",
+          "on": {
+            "again": "tests"
+          }
+        },
+        {
+          "name": "tasks",
+          "actor": "product_manager"
+        },
+        {
+          "name": "dispute",
+          "actor": "tester",
+          "on": {
+            "again": "dispute"
+          }
+        },
+        {
+          "name": "implement",
+          "actor": "builder",
+          "on": {
+            "disputed": "dispute"
+          }
+        },
+        {
+          "name": "run",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement",
+            "more": "tests"
+          }
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "demo",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "implement"
+          }
+        }
+      ]
+    },
+    {
+      "name": "repair",
+      "steps": [
+        {
+          "name": "copy",
+          "actor": "copy"
+        },
+        {
+          "name": "implement",
+          "actor": "builder"
+        },
+        {
+          "name": "run",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "certify",
+          "actor": "recipe",
+          "on": {
+            "failed": "implement"
+          }
+        },
+        {
+          "name": "promote",
+          "actor": "merge",
+          "on": {
+            "refused": "implement"
+          }
+        }
+      ]
+    },
+    {
       "name": "interview",
       "steps": [
         {
@@ -493,6 +639,15 @@
           }
         }
       ]
+    },
+    {
+      "name": "ci",
+      "steps": [
+        {
+          "name": "ci",
+          "actor": "wait"
+        }
+      ]
     }
   ],
   "routings": [
@@ -509,8 +664,21 @@
           "run": "plan"
         },
         {
+          "at": "specs"
+        },
+        {
           "at": "build",
           "run": "story"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "specs"
+          }
         },
         {
           "at": "landed"
@@ -526,6 +694,9 @@
           "run": "specify"
         },
         {
+          "at": "specs"
+        },
+        {
           "at": "build",
           "run": "journey",
           "demands": [
@@ -533,6 +704,16 @@
               "parts": "landed"
             }
           ]
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "specs"
+          }
         },
         {
           "at": "landed"
@@ -544,6 +725,9 @@
       "version": 1,
       "operations": [
         {
+          "at": "incoming"
+        },
+        {
           "at": "triage",
           "run": "triage",
           "on": {
@@ -551,8 +735,57 @@
           }
         },
         {
+          "at": "triaged"
+        },
+        {
           "at": "build",
           "run": "issue"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "triaged"
+          }
+        },
+        {
+          "at": "landed"
+        }
+      ]
+    },
+    {
+      "kind": "issue",
+      "version": 2,
+      "operations": [
+        {
+          "at": "incoming"
+        },
+        {
+          "at": "triage",
+          "run": "triage",
+          "on": {
+            "dismissed": "landed"
+          }
+        },
+        {
+          "at": "triaged"
+        },
+        {
+          "at": "fix",
+          "run": "issue"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "triaged"
+          }
         },
         {
           "at": "landed"
@@ -564,8 +797,21 @@
       "version": 1,
       "operations": [
         {
+          "at": "specs"
+        },
+        {
           "at": "build",
           "run": "task"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "specs"
+          }
         },
         {
           "at": "landed"
@@ -581,6 +827,16 @@
           "run": "survey"
         },
         {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "plan"
+          }
+        },
+        {
           "at": "landed"
         }
       ]
@@ -592,6 +848,16 @@
         {
           "at": "design",
           "run": "page-design"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "design"
+          }
         },
         {
           "at": "landed"
@@ -629,6 +895,10 @@
       "version": 1,
       "operations": [
         {
+          "at": "interview",
+          "run": "talk"
+        },
+        {
           "at": "specify",
           "run": "interview"
         },
@@ -638,12 +908,56 @@
       ]
     },
     {
-      "kind": "triage",
-      "version": 1,
+      "kind": "interview",
+      "version": 2,
       "operations": [
         {
-          "at": "triage",
-          "run": "triage"
+          "at": "interviews"
+        },
+        {
+          "at": "interview",
+          "run": "talk"
+        },
+        {
+          "at": "agreed"
+        },
+        {
+          "at": "specify",
+          "run": "draft",
+          "on": {
+            "unclear": "interviews"
+          }
+        },
+        {
+          "at": "specs"
+        },
+        {
+          "at": "build",
+          "run": "make",
+          "on": {
+            "back": "interviews",
+            "done": "merged"
+          }
+        },
+        {
+          "at": "triaged"
+        },
+        {
+          "at": "repair",
+          "run": "repair"
+        },
+        {
+          "at": "merged"
+        },
+        {
+          "at": "ci",
+          "run": "ci",
+          "on": {
+            "red": "triaged"
+          }
+        },
+        {
+          "at": "landed"
         }
       ]
     },

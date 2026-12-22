@@ -13,7 +13,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> String {
 /// A story going through its steps, keeping what each left as the harness would.
 struct Story {
     app: PathBuf,
-    linehand: PathBuf,
+    alloy: PathBuf,
     evidence: Vec<Value>,
     station: &'static str,
     kind: &'static str,
@@ -44,7 +44,9 @@ impl Story {
         };
         let mut child = command
             .args(["--repo", self.app.to_str().unwrap(), "--prompts", concat!(env!("CARGO_MANIFEST_DIR"), "/prompts"), "--ci", "none", "--project-id", "p-1"])
-            .env("LINEHAND_BIN", &self.linehand)
+            .env("ALLOY_BIN", &self.alloy)
+            // The machine's places for heavy steps are the machine's: a test waits on none of them.
+            .env("TMPDIR", self.alloy.parent().unwrap())
             .env("FACTORY_SERVER", "https://server.example")
             .env("FACTORY_TOKEN", "sekrit")
             .stdin(Stdio::piped())
@@ -56,17 +58,17 @@ impl Story {
     }
 }
 
-/// The note of an agent's step whose linehand runs `script` and exits 1, and the folder its log is kept in, if `logs`.
+/// The note of an agent's step whose alloy runs `script` and exits 1, and the folder its log is kept in, if `logs`.
 fn failed_note(name: &str, script: &str, logs: bool) -> (String, PathBuf) {
     let tmp = std::env::temp_dir().join(format!("cms-step-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let (app, dir, linehand) = (tmp.join("app"), tmp.join("logs"), tmp.join("linehand"));
+    let (app, dir, alloy) = (tmp.join("app"), tmp.join("logs"), tmp.join("alloy"));
     std::fs::create_dir_all(&app).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     run(&app, "git", &["init", "-q", "-b", "main"]);
-    std::fs::write(&linehand, format!("#!/bin/sh\ncat > /dev/null\n{script}\nexit 1\n")).unwrap();
-    run(&tmp, "chmod", &["+x", "linehand"]);
-    let mut story = Story { app, linehand, evidence: vec![], station: "build", kind: "story", logs: logs.then(|| dir.clone()) };
+    std::fs::write(&alloy, format!("#!/bin/sh\ncat > /dev/null\n{script}\nexit 1\n")).unwrap();
+    run(&tmp, "chmod", &["+x", "alloy"]);
+    let mut story = Story { app, alloy, evidence: vec![], station: "build", kind: "story", logs: logs.then(|| dir.clone()) };
     let said = story.step("work", "coder");
     assert_eq!(said["verdict"], "error", "{said}");
     (said["note"].as_str().unwrap().to_string(), dir)
@@ -92,6 +94,12 @@ fn a_failed_agents_note_names_its_log() {
     let log = only_log(&dir);
     assert!(note.contains("exit status: 1") && note.contains("no such model") && note.contains(log.to_str().unwrap()), "{note}");
     assert_eq!(std::fs::read_to_string(log).unwrap(), "no such model\n");
+}
+
+#[test]
+fn an_agents_kill_by_name_is_refused() {
+    let (note, _) = failed_note("pkill", "pkill -f no-such-thing-at-all; exit 1", true);
+    assert!(note.contains("Refused") && note.contains("kill <pid>"), "{note}");
 }
 
 #[test]
@@ -127,9 +135,9 @@ fn a_story_goes_from_a_fresh_copy_to_landed_one_process_a_step() {
     run(&app, "git", &["commit", "-q", "-m", "start"]);
     // The agents, stood in for. Each keeps the brief it was given. QA writes the test it is asked for (the second
     // one passing already, the first time); the coder builds what every test wants, and in the end touches a test. Both commit.
-    let linehand = tmp.join("linehand");
+    let alloy = tmp.join("alloy");
     std::fs::write(
-        &linehand,
+        &alloy,
         format!(
             r#"#!/bin/sh
 echo "$*" >> {0}/args
@@ -157,8 +165,8 @@ if [ $step = resolve ]; then echo '{{"verdict": "tap_out", "note": "built"}}'; e
         ),
     )
     .unwrap();
-    run(&tmp, "chmod", &["+x", "linehand"]);
-    let mut story = Story { app: app.clone(), linehand, evidence: vec![], station: "build", kind: "story", logs: None };
+    run(&tmp, "chmod", &["+x", "alloy"]);
+    let mut story = Story { app: app.clone(), alloy, evidence: vec![], station: "build", kind: "story", logs: None };
 
     // A step that needs the copy before one is made says so.
     assert!(story.step("certify", "recipe")["note"].as_str().unwrap().contains("no step has made one"));
@@ -201,6 +209,9 @@ if [ $step = resolve ]; then echo '{{"verdict": "tap_out", "note": "built"}}'; e
     let answer = json!({"id": "m-2", "from": "support", "to": "manager", "text": "restart the walk server"});
     let read = story.run(&json!({"message": answer}));
     assert_eq!(read, json!({"evidence": [{"key": "pay", "name": "resolve", "verdict": "done", "note": "built"}]}));
+    // A chat that asked is answered too, or it waits on a reply that never comes.
+    let asked = story.run(&json!({"message": {"id": "m-3", "from": "chat", "to": "manager", "text": "is pay stuck?"}}));
+    assert_eq!(asked["messages"], json!([{"text": "built"}]));
     // That word is a note on the work, and the next agent on the line is told it: line agents get no messages.
     story.evidence.push(json!({"name": "resolve", "verdict": "done", "note": "the walk server is restarted; carry on", "station": "hold"}));
     story.station = "build";
@@ -220,9 +231,7 @@ if [ $step = resolve ]; then echo '{{"verdict": "tap_out", "note": "built"}}'; e
     assert!(app.join("pay.txt").exists());
     assert!(!copy.exists(), "the copy was left behind");
     assert_eq!(story.step("ci", "wait")["verdict"], "done");
-    // Landed, its agents are forgotten.
-    let left: Vec<String> = std::fs::read_dir(&kept).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
-    assert_eq!(left, ["manager.json"], "the manager is one conversation for the project; the work's agents are gone");
+    assert!(kept.join("manager.json").exists() && kept.join("story-pay-coder.json").exists(), "red CI sends the work back to the agents who did it, so they are kept past the merge");
 
     // The same story at another station is another workflow: its own brief, and its own branch.
     story.station = "plan";
@@ -294,7 +303,7 @@ fn lands(story: &str) -> (Value, PathBuf) {
     std::fs::write(app.join("justfile"), "copy-setup:\n    true\n").unwrap();
     run(&app, "git", &["add", "-A"]);
     run(&app, "git", &["commit", "-q", "-m", "start"]);
-    let mut work = Story { app: app.clone(), linehand: tmp.join("linehand"), evidence: vec![], station: "specify", kind: "personas", logs: None };
+    let mut work = Story { app: app.clone(), alloy: tmp.join("alloy"), evidence: vec![], station: "specify", kind: "personas", logs: None };
     assert_eq!(work.step("copy", "copy")["verdict"], "done");
     let copy = PathBuf::from(work.evidence[0]["pointer"].as_str().unwrap());
     std::fs::create_dir_all(copy.join(".code_my_spec/stories")).unwrap();

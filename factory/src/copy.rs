@@ -261,7 +261,8 @@ pub fn own(repo: &Path, kind: &str, id: &str, project: &str, push: &Push) -> Out
     };
     let at = root.to_string_lossy().to_string();
 
-    if root.is_dir() && !mark.exists() {
+    // Seen live: a folder left where a landed work's copy had been was taken for the copy, and its fix sent there.
+    if root.join(".git").exists() && !mark.exists() {
         let Some((_, main)) = landing(repo) else { return outcome("done", "", at) };
         return match merge_main(&root, &main, project) {
             Ok(()) => outcome("done", "", at),
@@ -368,9 +369,12 @@ pub fn shows(folder: &Path) -> bool {
 // one in the repository, and its merge keeps every one as the main copy has it,
 // whatever the work did to it. Refusing them instead was tried and taken out:
 // a work went promote refused, revert, review failed, restore, in a circle.
-fn story_files(main_copy: &Path, commit: &str) -> Vec<String> {
+// Seen live: two works built side by side, and the second did not merge main for the first one's plan.
+// A work's own papers stay on its branch: its merge keeps them as the main copy has them too.
+fn left_out(main_copy: &Path, commit: &str, product: bool) -> Vec<String> {
+    let paper = |name: &str| ["plan.md", "tasks.md", "request.md"].iter().any(|file| name.ends_with(&format!(".code_my_spec/{file}")));
     let names = git(main_copy, &["diff", "--name-only", &format!("HEAD...{commit}")]).unwrap_or_default();
-    names.lines().filter(|name| is_story_file(name)).map(str::to_string).collect()
+    names.lines().filter(|name| paper(name) || (!product && is_story_file(name))).map(str::to_string).collect()
 }
 
 /// Whether `path` is a story or journey file: a `.yml` directly in a `stories`
@@ -576,7 +580,7 @@ pub fn promote(root: &Path, id: &str, push: &Push, trailers: &[String], product:
         }
     }
 
-    let keep = if product { vec![] } else { story_files(&main_copy, &commit) };
+    let keep = left_out(&main_copy, &commit, product);
     let text = format!("Merge {id}\n\n{}", trailers.join("\n"));
     let message: Vec<&str> = if trailers.is_empty() { vec!["--no-edit"] } else { vec!["-m", &text] };
     match merge(&main_copy, &commit, &message, &keep) {

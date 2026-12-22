@@ -69,7 +69,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "factory"
 version = "0.1.0"
-source = "git+https://github.com/Code-My-Spec/factory#f71e5636426773fd748760949abfed0a8de4363b"
+source = "git+https://github.com/Code-My-Spec/factory#c14e0f175beb436a6ecc7fb2a91a47cf991f5f33"
 dependencies = [
  "serde",
 ]
